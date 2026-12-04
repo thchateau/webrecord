@@ -1,0 +1,9 @@
+streamlit>=1.40
+pandas>=2.1
+shapely>=2.0
+pyproj>=3.6
+requests>=2.31
+pydeck>=0.9
+pillow>=10
+openpyxl>=3.1
+pytest>=8
