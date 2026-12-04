@@ -1,0 +1,13 @@
+{
+  "name": "WebRecord – images géolocalisées anonymisées",
+  "short_name": "WebRecord",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#111418",
+  "theme_color": "#111418",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
