@@ -95,6 +95,11 @@ Android : menu ⋮ → *Ajouter à l'écran d'accueil*. Les modèles `.onnx` doi
 - **Résolution** = celle du flux vidéo (1080p demandé), pas celle du capteur photo.
 - **Détection à 416 px** sur l'image entière : les petits objets lointains
   peuvent être manqués. Augmenter avec YOLOX-S (640) ou un découpage en tuiles.
+- **Zones trop larges ignorées** (réglage « Largeur max d'une zone », 60 % par
+  défaut) : élimine le capot / tableau de bord du véhicule porteur et les faux
+  positifs couvrant toute la scène. Contrepartie : un véhicule ou un piéton
+  *très* proche n'est pas flouté. Les zones ignorées sont listées dans le
+  journal et comptées dans `captures.csv` (`n_ignored`).
 - **Pas de détecteur visages/plaques** dédié : le floutage porte sur la boîte
   entière de la personne ou du véhicule.
 - WASM mono-thread sur GitHub Pages (pas d'en-têtes COOP/COEP) : préférer un

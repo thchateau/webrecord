@@ -46,7 +46,7 @@ export async function storageEstimate() {
 }
 
 const CSV_COLS = ['filename', 'time_iso', 'lat', 'lon', 'alt', 'accuracy_m', 'speed_mps', 'heading_deg',
-  'fix_age_ms', 'extrapolated', 'odometer_m', 'n_persons', 'n_vehicles', 'n_boxes', 'infer_ms', 'width', 'height', 'anonymized'];
+  'fix_age_ms', 'extrapolated', 'odometer_m', 'n_persons', 'n_vehicles', 'n_boxes', 'n_ignored', 'infer_ms', 'width', 'height', 'anonymized'];
 
 function csvCell(v) {
   if (v == null) return '';
@@ -58,7 +58,7 @@ function csvCell(v) {
 function rowOf(r) {
   const m = r.meta;
   return [r.filename, new Date(m.t).toISOString(), m.lat, m.lon, m.alt, m.accuracy, m.speed, m.heading,
-    Math.round(m.fixAge), m.extrapolated, Math.round(m.odometer * 10) / 10, m.nPersons, m.nVehicles, m.nBoxes,
+    Math.round(m.fixAge), m.extrapolated, Math.round(m.odometer * 10) / 10, m.nPersons, m.nVehicles, m.nBoxes, m.nIgnored ?? 0,
     Math.round(m.inferMs), m.width, m.height, m.anonymized];
 }
 

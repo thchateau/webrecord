@@ -31,7 +31,7 @@ function setStatus(text, on = false) {
 
 // ---------------------------------------------------------------- réglages
 const CFG_IDS = ['cfgInterval', 'cfgMaxAcc', 'cfgModel', 'cfgScore', 'cfgBlurMode', 'cfgBlurStrength',
-  'cfgMargin', 'cfgQuality', 'cfgLocSrc', 'cfgFrameSrc', 'cfgOffset', 'cfgReplaySpeed', 'cfgSynthSpeed'];
+  'cfgMaxBox', 'cfgMargin', 'cfgQuality', 'cfgLocSrc', 'cfgFrameSrc', 'cfgOffset', 'cfgReplaySpeed', 'cfgSynthSpeed'];
 const LS_KEY = 'webrecord.settings';
 
 function loadSettings() {
@@ -57,6 +57,7 @@ function readConfig() {
     blurMode: $('cfgBlurMode').value,
     blurStrength: +$('cfgBlurStrength').value || 6,
     margin: (+$('cfgMargin').value || 0) / 100,
+    maxBoxW: Math.min(1, (+$('cfgMaxBox').value || 60) / 100),
     quality: +$('cfgQuality').value || 0.9,
     locSrc: $('cfgLocSrc').value,
     frameSrc: $('cfgFrameSrc').value,
@@ -227,11 +228,20 @@ async function processQueue(s) {
 async function processOne(s, { frame, est, odometer, seq }) {
   const { cfg } = s;
   let boxes = [];
+  let ignored = [];
   let inferMs = 0;
   if (!cfg.noAI) {
     const t0 = performance.now();
-    boxes = await detector.detect(frame, { scoreThr: cfg.score, classes: cfg.classes });
+    const all = await detector.detect(frame, { scoreThr: cfg.score, classes: cfg.classes });
     inferMs = performance.now() - t0;
+    // Zones trop larges : en général le capot / tableau de bord du véhicule porteur
+    // ou un faux positif couvrant toute la scène. On ne les floute pas.
+    const maxW = cfg.maxBoxW * frame.width;
+    for (const b of all) (b.x2 - b.x1 > maxW ? ignored : boxes).push(b);
+    if (ignored.length) {
+      log(`${ignored.length} zone(s) ignorée(s) car trop larges : ` + ignored.map((b) =>
+        `${COCO_LABELS[b.cls] ?? b.cls} ${Math.round((b.x2 - b.x1) / frame.width * 100)} % (score ${b.score.toFixed(2)})`).join(', '));
+    }
     anonymize(frame, boxes, { mode: cfg.blurMode, strength: cfg.blurStrength, margin: cfg.margin });
   }
   const nPersons = boxes.filter((b) => b.cls === 0).length;
@@ -245,14 +255,18 @@ async function processOne(s, { frame, est, odometer, seq }) {
   const meta = {
     t: est.t, lat: est.lat, lon: est.lon, alt: est.alt, accuracy: est.accuracy,
     speed: est.speed, heading: est.heading, fixAge: est.fixAge, extrapolated: est.extrapolated,
-    odometer, nPersons, nVehicles, nBoxes: boxes.length, inferMs,
+    odometer, nPersons, nVehicles, nBoxes: boxes.length, nIgnored: ignored.length, inferMs,
     width: frame.width, height: frame.height, anonymized: !cfg.noAI,
-    boxes: boxes.map((b) => ({ cls: COCO_LABELS[b.cls] ?? b.cls, score: +b.score.toFixed(3),
-      box: [b.x1, b.y1, b.x2, b.y2].map(Math.round) })),
+    boxes: boxes.map(boxMeta),
+    ignoredBoxes: ignored.map(boxMeta),
   };
   await saveCapture({ filename, blob, meta });
   s.count++;
   showLast(blob, filename, meta);
+}
+
+function boxMeta(b) {
+  return { cls: COCO_LABELS[b.cls] ?? b.cls, score: +b.score.toFixed(3), box: [b.x1, b.y1, b.x2, b.y2].map(Math.round) };
 }
 
 // ---------------------------------------------------------------- affichage
@@ -278,7 +292,8 @@ function showLast(blob, filename, m) {
     `${m.extrapolated ? 'extrapolée' : 'mesurée'} (mesure il y a ${Math.round(m.fixAge)} ms)`,
     `odomètre ${Math.round(m.odometer)} m`,
     m.anonymized
-      ? `${m.nPersons} personne(s), ${m.nVehicles} véhicule(s) floutés — ${Math.round(m.inferMs)} ms`
+      ? `${m.nPersons} personne(s), ${m.nVehicles} véhicule(s) floutés — ${Math.round(m.inferMs)} ms` +
+        (m.nIgnored ? `\n${m.nIgnored} zone(s) trop large(s) ignorée(s)` : '')
       : '⚠ NON floutée (mode debug)',
     `${m.width}×${m.height}, ${(blob.size / 1024).toFixed(0)} Ko`,
   ].join('\n');
