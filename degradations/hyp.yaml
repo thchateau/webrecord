@@ -1,0 +1,29 @@
+# Hyperparamètres et augmentations pour RDD2022 (passés tels quels à Ultralytics).
+# Choisis pour des images de chaussée vues d'un véhicule (caméra avant, horizon en haut).
+
+# --- optimisation
+epochs: 120
+patience: 30            # arrêt si la mAP de validation stagne 30 époques
+cos_lr: true
+warmup_epochs: 3
+close_mosaic: 15        # 15 dernières époques sans mosaïque : images « réelles »
+
+# --- couleur : éclairage, ombres, chaussée mouillée ou sèche, capteurs différents
+hsv_h: 0.015
+hsv_s: 0.6
+hsv_v: 0.45
+
+# --- géométrie
+fliplr: 0.5             # miroir gauche/droite : une fissure longitudinale le reste
+flipud: 0.0             # jamais de haut/bas : la perspective et le ciel sont fixes
+degrees: 0.0            # pas de rotation : elle élargit les boîtes des fissures fines
+shear: 0.0              # et brouillerait longitudinale (D00) / transversale (D10)
+perspective: 0.0
+translate: 0.1
+scale: 0.5              # caméras et résolutions variées (512 à 720 px selon les pays)
+
+# --- composition
+mosaic: 1.0             # plus de contexte et de petits objets (nids de poule) par lot
+mixup: 0.0              # le mélange de textures de route crée de fausses fissures
+cutmix: 0.0
+copy_paste: 0.0         # nécessite des masques, absents de RDD2022
