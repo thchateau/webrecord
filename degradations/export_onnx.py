@@ -17,6 +17,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -42,17 +43,22 @@ class OnnxDetector:
         nw, nh = round(img.width * r), round(img.height * r)
         px, py = (self.w - nw) / 2, (self.h - nh) / 2
         left, top = round(px - 0.1), round(py - 0.1)
-        canvas = Image.new("RGB", (self.w, self.h), (114, 114, 114))
-        canvas.paste(img.resize((nw, nh), Image.BILINEAR), (left, top))
-        x = np.asarray(canvas, dtype=np.float32).transpose(2, 0, 1)[None] / 255.0
+        # Interpolation bilinéaire sans anti-crénelage, comme cv2.INTER_LINEAR à l'entraînement :
+        # le rééchantillonnage de PIL (qui lisse en réduction) décale certains scores de ±0,03.
+        arr = np.asarray(img)
+        if (nw, nh) != img.size:
+            arr = cv2.resize(arr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        canvas = np.full((self.h, self.w, 3), 114, dtype=np.uint8)
+        canvas[top:top + nh, left:left + nw] = arr
+        x = canvas.astype(np.float32).transpose(2, 0, 1)[None] / 255.0
         return x, r, left, top
 
-    def __call__(self, img: Image.Image, conf: float = 0.25, iou: float = 0.45):
+    def __call__(self, img: Image.Image, conf: float = 0.25, iou: float = 0.7):
         x, r, left, top = self.preprocess(img)
         out = self.sess.run(None, {self.input_name: x})[0][0]
-        if out.shape[-1] == 6:  # sortie « end-to-end » (YOLO26) : [N, x1 y1 x2 y2 score classe]
+        if out.shape[-1] == 6:  # export --e2e (YOLO26) : [N, x1 y1 x2 y2 score classe], déjà filtré
             det = out[out[:, 4] >= conf]
-        else:  # sortie classique (YOLO11) : [4+nc, N] → NMS
+        else:  # export par défaut : [4+nc, N] → NMS
             out = out.T
             scores, cls = out[:, 4:].max(1), out[:, 4:].argmax(1)
             keep = scores >= conf
@@ -126,16 +132,17 @@ def check(pt: Path, onnx_path: Path, images: list[Path], imgsz: int, conf: float
 
 
 def export_onnx(pt: Path, imgsz: int = 640, opset: int | None = None,
-                check_images: Path | None = None, n_check: int = 10, raw: bool = False) -> Path:
+                check_images: Path | None = None, n_check: int = 10, e2e: bool = False) -> Path:
     from ultralytics import YOLO
 
     model = YOLO(str(pt))
     kw = {"opset": opset} if opset else {}
-    # nms=False : tête « NMS-free » de YOLO26, sortie [1, 300, 6] déjà filtrée (pas de NMS à coder
-    # côté inférence). Pour un modèle sans cette tête (YOLO11), Ultralytics garde la sortie brute.
-    e2e = {} if raw else {"nms": False}
+    # Par défaut : tête principale (one2many), sortie brute [1, 4+nc, 8400] + NMS à l'inférence.
+    # e2e=True : tête « NMS-free » de YOLO26, sortie [1, 300, 6] sans NMS. Sur RDD2022 (YOLO26s,
+    # 74 époques) elle perd ~3 points de mAP50 (0,626 contre 0,652 à entrée 640×640 fixe).
+    opts = {"nms": False} if e2e else {}
     onnx_path = Path(model.export(format="onnx", imgsz=imgsz, simplify=True, dynamic=False, device="cpu",
-                                  **e2e, **kw))
+                                  **opts, **kw))
     det = OnnxDetector(onnx_path)
     out = det.sess.get_outputs()[0]
     info = {
@@ -145,7 +152,7 @@ def export_onnx(pt: Path, imgsz: int = 640, opset: int | None = None,
                   "letterbox": "centré, remplissage 114"},
         "output": {"name": out.name, "shape": out.shape,
                    "format": "[N, x1 y1 x2 y2 score classe] sans NMS" if out.shape[-1] == 6
-                   else "[4+nc, N] cx cy w h + scores, NMS à faire"},
+                   else "[1, 4+nc, N] cx cy w h puis un score par classe, NMS à faire (IoU 0,7)"},
     }
     json_path = onnx_path.with_suffix(".json")
     json_path.write_text(json.dumps(info, indent=2, ensure_ascii=False))
@@ -165,9 +172,10 @@ def main() -> None:
     ap.add_argument("--opset", type=int, help="version d'opset ONNX (défaut Ultralytics)")
     ap.add_argument("--check-images", type=Path, help="dossier d'images pour comparer PyTorch et ONNX")
     ap.add_argument("--n", type=int, default=10, help="nombre d'images de vérification")
-    ap.add_argument("--raw", action="store_true", help="sortie brute [4+nc, 8400] (NMS à faire soi-même)")
+    ap.add_argument("--e2e", action="store_true",
+                    help="tête NMS-free de YOLO26, sortie [1,300,6] (plus simple, un peu moins précise)")
     a = ap.parse_args()
-    export_onnx(a.weights, a.imgsz, a.opset, a.check_images, a.n, a.raw)
+    export_onnx(a.weights, a.imgsz, a.opset, a.check_images, a.n, a.e2e)
 
 
 if __name__ == "__main__":

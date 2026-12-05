@@ -55,9 +55,8 @@ pays** (graine fixe). Les images sont des liens symboliques. Sortie :
 .venv/bin/python train.py --resume runs/rdd/yolo26s/weights/last.pt
 ```
 
-Modèle : **YOLO26** (Ultralytics, 2026), pré-entraîné sur COCO. Sa tête
-« NMS-free » sort directement les détections finales, ce qui simplifie
-l'inférence ONNX. `--model yolo11s.pt` reste possible.
+Modèle : **YOLO26** (Ultralytics, 2026), pré-entraîné sur COCO.
+`--model yolo11s.pt` reste possible.
 
 Résultats dans `runs/rdd/<nom>/` : courbes, matrice de confusion,
 `weights/best.pt`. À la fin, le script affiche la mAP par classe et exporte
@@ -76,6 +75,19 @@ Pensées pour des images de route prises depuis un véhicule :
 | `mosaic` | 1, coupée les 15 dernières époques | plus de contexte et de petits nids de poule par lot, puis fin sur des images réelles |
 | `mixup`, `cutmix` | 0 | superposer deux routes crée de fausses fissures |
 
+### Résultat (YOLO26s, arrêté à l'époque 80, meilleur modèle : époque 74)
+
+Validation, 2 107 images :
+
+| | mAP50 | mAP50-95 |
+|---|---|---|
+| Toutes classes (validation Ultralytics, lots rectangulaires) | 0,672 | 0,352 |
+| Toutes classes (entrée fixe 640×640, comme l'ONNX) | 0,652 | 0,332 |
+| D00 fissure longitudinale | 0,720 | 0,423 |
+| D10 fissure transversale | 0,660 | 0,324 |
+| D20 faïençage | 0,723 | 0,393 |
+| D40 nid de poule | 0,586 | 0,268 |
+
 ## 4. Exporter en ONNX
 
 `train.py` le fait à la fin ; à la main :
@@ -88,8 +100,13 @@ Produit `best.onnx` et `best.json` (classes, format d'entrée et de sortie) :
 
 - entrée `images` `[1, 3, 640, 640]`, RGB, valeurs 0–1, image redimensionnée
   en gardant les proportions et centrée sur fond gris 114 ;
-- sortie `[1, 300, 6]` : `x1 y1 x2 y2 score classe` en pixels de l'entrée,
-  **sans NMS à faire** ; garder les lignes avec `score ≥ seuil`.
+- sortie `[1, 8, 8400]` : pour chacune des 8400 positions, `cx cy w h` en
+  pixels de l'entrée puis un score par classe (4) ; garder le meilleur score
+  au-dessus du seuil, puis une **NMS par classe** (IoU 0,7).
+
+`--e2e` exporte à la place la tête « NMS-free » de YOLO26 (sortie
+`[1, 300, 6]` : `x1 y1 x2 y2 score classe`, sans NMS). Plus simple à
+utiliser, mais moins précise sur ce modèle : mAP50 0,626 contre 0,652.
 
 Le script vérifie que l'ONNX donne les mêmes détections que PyTorch. La classe
 `OnnxDetector` d'`export_onnx.py` est une inférence de référence en NumPy et
