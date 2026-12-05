@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from . import export
-from .io import load_path
+from .io import load_path, merge
 from .matching import MatchParams
 from .osm import load_osm_file
 from .pipeline import DEFAULT_CACHE, run_matching
@@ -14,7 +14,8 @@ from .pipeline import DEFAULT_CACHE, run_matching
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="wrmatch", description="Recale les images WebRecord sur la rue OSM la plus proche.")
-    ap.add_argument("input", help="ZIP WebRecord, captures.csv/.geojson ou dossier d'images géotaguées")
+    ap.add_argument("input", nargs="+",
+                    help="ZIP WebRecord (ou toutes ses parties), captures.csv/.geojson ou dossier d'images géotaguées")
     ap.add_argument("-o", "--output", default="recalage.csv", help="fichier de sortie (.csv, .xlsx ou .geojson)")
     ap.add_argument("--osm", help="fichier .osm local au lieu d'Overpass")
     ap.add_argument("--max-dist", type=float, default=30, help="distance max à la rue (m)")
@@ -25,7 +26,7 @@ def main(argv=None) -> int:
     ap.add_argument("--conf", type=float, default=0.25, help="seuil de confiance des dégradations")
     a = ap.parse_args(argv)
 
-    ds = load_path(a.input)
+    ds = merge([load_path(i) for i in a.input])
     print(f"{len(ds)} images chargées depuis {ds.source}", file=sys.stderr)
     params = MatchParams(max_distance_m=a.max_dist, heading_weight_m=a.heading_weight)
     net = load_osm_file(a.osm) if a.osm else None

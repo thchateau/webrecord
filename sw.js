@@ -1,7 +1,7 @@
 // Service worker : fonctionnement hors-ligne une fois l'appli ouverte une première fois.
 // - fichiers de l'appli : réseau d'abord (mises à jour immédiates), cache en secours ;
 // - modèles ONNX et bibliothèques CDN (versions figées) : cache d'abord.
-const VERSION = 'webrecord-v2';
+const VERSION = 'webrecord-v3';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon.svg',
   'js/app.js', 'js/geo.js', 'js/location-sources.js', 'js/frame-sources.js',

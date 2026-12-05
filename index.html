@@ -135,10 +135,17 @@
     <section class="card">
       <h2>Session</h2>
       <p id="storeInfo">–</p>
+      <label>Taille max d'un ZIP (Mo, 0 = un seul fichier)
+        <input id="cfgZipMB" type="number" min="0" max="4000" step="50" value="200">
+      </label>
       <div class="row">
         <button id="btnExport">⬇ Exporter (ZIP)</button>
         <button id="btnShare">Partager (ZIP)</button>
         <button id="btnClear" class="danger">Effacer les images</button>
+      </div>
+      <div class="row" id="partRow" hidden>
+        <button id="btnNextPart">Partie suivante</button>
+        <button id="btnCancelParts">Annuler</button>
       </div>
     </section>
 

@@ -22,7 +22,9 @@ python3.12 -m venv .venv
 ```
 
 1. Charger l'export WebRecord (`webrecord_….zip`) ; `captures.csv`,
-   `captures.geojson` ou un ZIP de JPEG géotagués marchent aussi.
+   `captures.geojson` ou un ZIP de JPEG géotagués marchent aussi. Un export
+   découpé en parties (`…_part01de12_….zip`, …) : sélectionner toutes les
+   parties d'un coup, elles sont réunies.
 2. **Recaler** : les rues OSM sont téléchargées autour des points (Overpass,
    tuiles d'environ 1 km mises en cache dans `~/.cache/wrmatch/`).
 3. Carte (GPS en rouge, position recalée colorée par rue), tableau
@@ -37,6 +39,7 @@ seul le recalage est relancé, sans retélécharger OSM.
 ```bash
 .venv/bin/python -m wrmatch webrecord_export.zip -o rues.xlsx
 .venv/bin/python -m wrmatch webrecord_export.zip -o rues.csv --osm zone.osm   # sans Internet
+.venv/bin/python -m wrmatch webrecord_*_part*.zip -o rues.xlsx               # export découpé
 ```
 
 ## Dégradations de chaussée
@@ -55,7 +58,7 @@ faïençage, nids de poule.
   score).
 - **Carte** : points colorés par dégradation principale (option « rue » pour
   revenir aux couleurs par rue).
-- **Exports** : colonnes ajoutées au CSV, onglet « dégradations » dans
+- **Exports** : colonnes ajoutées au CSV, onglet « degradations » dans
   l'Excel (une ligne par boîte), CSV des boîtes.
 
 Le modèle tourne une seule fois par jeu de données (environ 20 ms par image

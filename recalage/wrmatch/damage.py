@@ -29,7 +29,7 @@ DEFAULT_MODEL = Path(__file__).resolve().parents[1] / "models" / "road_damage_yo
 @dataclass(frozen=True)
 class DamageClass:
     code: str
-    label: str      # libellé lisible
+    label: str      # libellé lisible, sans accents (polices et Excel/CSV sans souci d'encodage)
     plural: str
     column: str     # nom de colonne dans les tableaux
     color: tuple[int, int, int]
@@ -38,7 +38,7 @@ class DamageClass:
 CLASSES = {
     "D00": DamageClass("D00", "fissure longitudinale", "fissures longitudinales", "fissure_longitudinale", (37, 99, 235)),
     "D10": DamageClass("D10", "fissure transversale", "fissures transversales", "fissure_transversale", (234, 88, 12)),
-    "D20": DamageClass("D20", "faïençage", "faïençages", "faiencage", (147, 51, 234)),
+    "D20": DamageClass("D20", "faiencage", "faiencages", "faiencage", (147, 51, 234)),
     "D40": DamageClass("D40", "nid de poule", "nids de poule", "nid_de_poule", (220, 38, 38)),
 }
 DAMAGE_COLUMNS = [c.column for c in CLASSES.values()]

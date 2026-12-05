@@ -9,7 +9,7 @@ import { YoloxDetector, COCO_LABELS } from './detector.js';
 import { anonymize } from './blur.js';
 import { encodeJpegWithGps } from './exif.js';
 import {
-  saveCapture, countCaptures, clearCaptures, buildZip, storageEstimate, requestPersistence,
+  saveCapture, countCaptures, clearCaptures, planExport, buildZipPart, storageEstimate, requestPersistence,
 } from './storage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -31,7 +31,7 @@ function setStatus(text, on = false) {
 
 // ---------------------------------------------------------------- réglages
 const CFG_IDS = ['cfgInterval', 'cfgMaxAcc', 'cfgModel', 'cfgScore', 'cfgBlurMode', 'cfgBlurStrength',
-  'cfgMaxBox', 'cfgMargin', 'cfgQuality', 'cfgLocSrc', 'cfgFrameSrc', 'cfgOffset', 'cfgReplaySpeed', 'cfgSynthSpeed'];
+  'cfgMaxBox', 'cfgMargin', 'cfgQuality', 'cfgLocSrc', 'cfgFrameSrc', 'cfgOffset', 'cfgReplaySpeed', 'cfgSynthSpeed', 'cfgZipMB'];
 const LS_KEY = 'webrecord.settings';
 
 function loadSettings() {
@@ -215,6 +215,14 @@ async function processQueue(s) {
       try {
         await processOne(s, item);
       } catch (e) {
+        if (isQuotaError(e)) {
+          log('⛔ Stockage plein : enregistrement arrêté. Exporter puis effacer les images pour continuer.');
+          s.queue.length = 0;
+          await stop();
+          alert('Stockage du navigateur plein : enregistrement arrêté.\n' +
+            'Exporter les images (ZIP) puis les effacer pour libérer de la place.');
+          return;
+        }
         log(`Erreur de traitement : ${e.message}`);
       } finally {
         item.frame.width = item.frame.height = 0; // libère l'image non floutée
@@ -265,6 +273,10 @@ async function processOne(s, { frame, est, odometer, seq }) {
   showLast(blob, filename, meta);
 }
 
+function isQuotaError(e) {
+  return e?.name === 'QuotaExceededError' || /quota/i.test(e?.message ?? '');
+}
+
 function boxMeta(b) {
   return { cls: COCO_LABELS[b.cls] ?? b.cls, score: +b.score.toFixed(3), box: [b.x1, b.y1, b.x2, b.y2].map(Math.round) };
 }
@@ -311,27 +323,75 @@ async function refreshStoreInfo() {
 }
 
 // ---------------------------------------------------------------- export
+// Export en parts d'au plus cfgZipMB Mo : chaque ZIP est construit en mémoire puis
+// libéré avant le suivant, ce qui permet d'exporter des sessions de plusieurs Go.
+let exporting = false;
+
+/** Attend un appui sur « Partie suivante » (le partage exige un geste de l'utilisateur). */
+function waitNextPart(label) {
+  $('btnNextPart').textContent = label;
+  $('partRow').hidden = false;
+  return new Promise((resolve) => {
+    const done = (ok) => () => {
+      $('partRow').hidden = true;
+      $('btnNextPart').onclick = $('btnCancelParts').onclick = null;
+      resolve(ok);
+    };
+    $('btnNextPart').onclick = done(true);
+    $('btnCancelParts').onclick = done(false);
+  });
+}
+
+function download(file) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Le téléchargement a démarré : on libère vite la part pour ne pas cumuler la mémoire.
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
 async function exportZip(share = false) {
+  if (exporting) return;
+  exporting = true;
+  $('btnExport').disabled = $('btnShare').disabled = true;
+  let done = 0;
   try {
     setStatus('Préparation du ZIP…');
-    const { blob, name, count } = await buildZip((p) => setStatus(`ZIP ${Math.round(p)} %`));
-    const file = new File([blob], name, { type: 'application/zip' });
-    if (share) {
-      if (!navigator.canShare?.({ files: [file] })) throw new Error('Partage de fichiers non supporté par ce navigateur');
-      await navigator.share({ files: [file], title: name });
-    } else {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(file);
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    const maxMB = Math.max(0, +$('cfgZipMB').value || 0);
+    const plan = await planExport(maxMB * 1e6);
+    const n = plan.parts.length;
+    if (n > 1) log(`Export en ${n} parties de ${maxMB} Mo max (${plan.count} images)`);
+    if (share && !navigator.canShare?.({ files: [new File([''], 'test.zip', { type: 'application/zip' })] })) {
+      throw new Error('Partage de fichiers non supporté par ce navigateur');
     }
-    log(`Export : ${name} (${count} images, ${(blob.size / 1e6).toFixed(1)} Mo)`);
+    for (let i = 0; i < n; i++) {
+      // Partage : chaque partie après la première demande un appui (geste utilisateur).
+      if (share && i > 0 && !(await waitNextPart(`Partager la partie ${i + 1}/${n}`))) {
+        log(`Export interrompu après ${done}/${n} parties`);
+        break;
+      }
+      const tag = n > 1 ? ` ${i + 1}/${n}` : '';
+      const { blob, name, count } = await buildZipPart(plan, i,
+        (p) => setStatus(`ZIP${tag} ${Math.round(p)} %`));
+      const file = new File([blob], name, { type: 'application/zip' });
+      if (share) await navigator.share({ files: [file], title: name });
+      else {
+        download(file);
+        if (i < n - 1) await new Promise((r) => setTimeout(r, 1500));
+      }
+      done++;
+      log(`Export : ${name} (${count} images, ${(blob.size / 1e6).toFixed(1)} Mo)`);
+    }
   } catch (e) {
     if (e.name !== 'AbortError') { log(`Export : ${e.message}`); alert(e.message); }
+    else if (done) log(`Partage annulé après ${done} partie(s)`);
   } finally {
+    $('partRow').hidden = true;
+    exporting = false;
+    $('btnExport').disabled = $('btnShare').disabled = false;
     setStatus(session ? '● REC' : 'Prêt', !!session);
   }
 }

@@ -62,10 +62,44 @@ function rowOf(r) {
     Math.round(m.inferMs), m.width, m.height, m.anonymized];
 }
 
-/** Construit le ZIP : images/, captures.csv, captures.geojson. */
-export async function buildZip(onProgress) {
+function featureOf(r) {
+  const { lat, lon, alt, ...props } = r.meta;
+  return {
+    type: 'Feature',
+    geometry: { type: 'Point', coordinates: alt != null ? [lon, lat, alt] : [lon, lat] },
+    properties: { filename: `images/${r.filename}`, time: new Date(r.meta.t).toISOString(), ...props },
+  };
+}
+
+// Octets qu'ajoute une image au ZIP (sans compression) : l'image, ses en-têtes ZIP
+// (local + répertoire central, ~ 2 × (46 + nom)) et ses lignes CSV et GeoJSON.
+const sizeInZip = (r) => r.blob.size + 2 * (46 + 7 + r.filename.length) + 2 * JSON.stringify(r.meta).length + 400;
+
+/**
+ * Découpe les captures (ordre chronologique) en parts d'au plus `maxBytes` octets
+ * (0 : une seule part). Chaque part contient ses images, son CSV et son GeoJSON :
+ * elle se lit seule. Ne lit pas les images (les Blob IndexedDB sont des références).
+ */
+export async function planExport(maxBytes = 0) {
   const recs = await allCaptures();
   if (!recs.length) throw new Error('Aucune image à exporter');
+  const parts = [];
+  let cur = [];
+  let size = 0;
+  for (const r of recs) {
+    const n = sizeInZip(r);
+    if (maxBytes > 0 && cur.length && size + n > maxBytes) { parts.push(cur); cur = []; size = 0; }
+    cur.push(r);
+    size += n;
+  }
+  parts.push(cur);
+  const stamp = new Date(recs[0].meta.t).toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  return { parts, stamp, count: recs.length };
+}
+
+/** Construit le ZIP de la part `i` du plan : images/, captures.csv, captures.geojson. */
+export async function buildZipPart(plan, i, onProgress) {
+  const recs = plan.parts[i];
   const zip = new JSZip();
   const img = zip.folder('images');
   const lines = [CSV_COLS.join(',')];
@@ -73,17 +107,19 @@ export async function buildZip(onProgress) {
   for (const r of recs) {
     img.file(r.filename, r.blob);
     lines.push(rowOf(r).map(csvCell).join(','));
-    const { lat, lon, alt, ...props } = r.meta;
-    features.push({
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: alt != null ? [lon, lat, alt] : [lon, lat] },
-      properties: { filename: `images/${r.filename}`, time: new Date(r.meta.t).toISOString(), ...props },
-    });
+    features.push(featureOf(r));
   }
   zip.file('captures.csv', lines.join('\n') + '\n');
   zip.file('captures.geojson', JSON.stringify({ type: 'FeatureCollection', features }, null, 1));
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' },
     (m) => onProgress?.(m.percent));
-  const first = new Date(recs[0].meta.t).toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  return { blob, name: `webrecord_${first}_${recs.length}img.zip`, count: recs.length };
+  const n = plan.parts.length;
+  const pad = (k) => String(k).padStart(String(n).length, '0');
+  const part = n > 1 ? `_part${pad(i + 1)}de${n}` : '';
+  return { blob, name: `webrecord_${plan.stamp}${part}_${recs.length}img.zip`, count: recs.length };
+}
+
+/** Un seul ZIP avec toutes les captures. */
+export async function buildZip(onProgress) {
+  return buildZipPart(await planExport(0), 0, onProgress);
 }

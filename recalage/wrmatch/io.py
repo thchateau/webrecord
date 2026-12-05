@@ -3,7 +3,9 @@
 Formats acceptés :
 - ZIP exporté par WebRecord (images/*.jpg + captures.csv [+ captures.geojson]) ;
 - ZIP ou dossier de JPEG géotagués sans CSV (positions lues dans l'EXIF) ;
-- captures.csv ou captures.geojson seuls (pas d'aperçu des images).
+- captures.csv ou captures.geojson seuls (pas d'aperçu des images) ;
+- plusieurs de ces sources à la fois, par ex. les parties d'un export découpé
+  (webrecord_…_part01de12_….zip, …) : voir merge().
 """
 from __future__ import annotations
 
@@ -39,6 +41,29 @@ class Dataset:
 
 
 # --------------------------------------------------------------------- entrées
+
+def merge(datasets: list[Dataset]) -> Dataset:
+    """Réunit plusieurs jeux (parties d'un export découpé) en un seul, trié par date.
+
+    Une image présente dans deux parties n'est gardée qu'une fois.
+    """
+    if not datasets:
+        raise ValueError("Aucune donnée")
+    if len(datasets) == 1:
+        return datasets[0]
+    df = pd.concat([d.df for d in datasets], ignore_index=True)
+    df = (df.drop_duplicates("filename")
+            .sort_values(["time", "filename"], na_position="last").reset_index(drop=True))
+    loaders = [d._image_loader for d in datasets if d._image_loader]
+
+    def loader(fn: str) -> bytes | None:
+        for ld in loaders:
+            if (b := ld(fn)) is not None:
+                return b
+        return None
+
+    return Dataset(df, f"{len(datasets)} fichiers ({datasets[0].source}, …)", loader if loaders else None)
+
 
 def load_path(path: str | Path) -> Dataset:
     p = Path(path)
@@ -91,9 +116,11 @@ def _load_dir(d: Path) -> Dataset:
         f = files.get(Path(fn).name)
         return f.read_bytes() if f else None
 
-    csv = next(d.rglob("captures.csv"), None)
-    if csv:
-        df = _normalize(pd.read_csv(csv))
+    csvs = sorted(d.rglob("captures.csv"))  # plusieurs si les parties d'un export ont été décompressées ici
+    if csvs:
+        df = pd.concat([_normalize(pd.read_csv(c)) for c in csvs], ignore_index=True)
+        df = (df.drop_duplicates("filename")
+                .sort_values(["time", "filename"], na_position="last").reset_index(drop=True))
     else:
         rows = [_exif_row(n, f.read_bytes()) for n, f in sorted(files.items())]
         df = _normalize(pd.DataFrame(rows).dropna(subset=["lat"]))

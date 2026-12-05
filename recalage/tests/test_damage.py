@@ -35,7 +35,7 @@ def boxes():
         ("a.jpg", "D00", "fissure longitudinale", 0.30, 20, 20, 30, 30, 100, 100),
         ("a.jpg", "D40", "nid de poule", 0.15, 40, 40, 50, 50, 100, 100),   # sous le seuil 0,25
         ("c.jpg", "D40", "nid de poule", 0.90, 5, 5, 15, 15, 100, 100),
-        ("d.jpg", "D20", "faïençage", 0.50, 5, 5, 15, 15, 100, 100),
+        ("d.jpg", "D20", "faiencage", 0.50, 5, 5, 15, 15, 100, 100),
     ]
     return pd.DataFrame(rows, columns=DETECTION_COLUMNS)
 
@@ -63,7 +63,7 @@ def test_by_street_damage_summary(result, boxes):
 def test_exports_include_damage(result, boxes):
     r = result.with_damage(boxes, conf=0.25)
     xl = pd.read_excel(io.BytesIO(export.to_excel(r)), sheet_name=None)
-    assert set(xl) == {"images", "par rue", "dégradations"}
+    assert set(xl) == {"images", "par rue", "degradations"}
     assert len(pd.read_csv(io.BytesIO(export.detections_to_csv(r)))) == 4
     assert "nid_de_poule" in pd.read_csv(io.BytesIO(export.to_csv(r))).columns
 

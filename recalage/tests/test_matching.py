@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from wrmatch import export  # noqa: E402
-from wrmatch.io import load_bytes  # noqa: E402
+from wrmatch.io import load_bytes, load_path, merge  # noqa: E402
 from wrmatch.matching import MatchParams, match_points  # noqa: E402
 from wrmatch.osm import StreetNetwork, Way, load_osm_file  # noqa: E402
 from wrmatch.pipeline import run_matching  # noqa: E402
@@ -81,14 +81,14 @@ def test_ambiguous_flag(cross):
     assert {out.loc[0, "street"], out.loc[0, "alt_street"]} == {"Rue A", "Rue B"}
 
 
-def webrecord_zip(rows):
+def webrecord_zip(rows, start=0):
     """ZIP au format d'export WebRecord, images JPEG minuscules."""
     from PIL import Image
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         lines = ["filename,time_iso,lat,lon,alt,accuracy_m,speed_mps,heading_deg,fix_age_ms,extrapolated,odometer_m,"
                  "n_persons,n_vehicles,n_boxes,n_ignored,infer_ms,width,height,anonymized"]
-        for i, (fn, lat, lon, hd, sp) in enumerate(rows):
+        for i, (fn, lat, lon, hd, sp) in enumerate(rows, start):
             lines.append(f"{fn},2026-12-04T10:00:{i:02d}.000Z,{lat},{lon},400,5,{sp},{hd},0,false,{i*20},0,0,0,0,10,16,9,true")
             im = io.BytesIO()
             Image.new("RGB", (16, 9), (i * 40 % 255, 90, 160)).save(im, "JPEG")
@@ -104,9 +104,24 @@ def test_zip_roundtrip_and_exports(cross):
     res = run_matching(ds, MatchParams(), network=cross)
     assert (res.table["street"] == "Rue A").all()
     assert res.by_street().iloc[0].tolist()[:2] == ["Rue A", 10]
-    assert export.to_csv(res).startswith(b"filename,street")
+    assert export.to_csv(res).startswith(b"\xef\xbb\xbffilename,street")  # BOM pour Excel
     assert export.to_excel(res)[:2] == b"PK"
     assert b'"FeatureCollection"' in export.to_geojson(res)
+
+
+def test_merge_split_export(cross, tmp_path):
+    """Export découpé en parties : réunies dans l'ordre chronologique, sans doublon."""
+    rows = [(f"IMG_{i:05d}.jpg", *reversed(p(-200 + 20 * i, 3)), 90, 13.9) for i in range(10)]
+    part1, part2 = webrecord_zip(rows[:6]), webrecord_zip(rows[5:], start=5)   # IMG_00005 dans les deux
+    ds = merge([load_bytes(part2, "w_part2de2.zip"), load_bytes(part1, "w_part1de2.zip")])
+    assert ds.df["filename"].tolist() == [r[0] for r in rows]
+    assert ds.image_bytes("IMG_00001.jpg")[:2] == b"\xff\xd8" and ds.image_bytes("IMG_00009.jpg")[:2] == b"\xff\xd8"
+    assert (run_matching(ds, MatchParams(), network=cross).table["street"] == "Rue A").all()
+    # Parties décompressées dans un même dossier : tous les captures.csv sont lus.
+    for k, data in enumerate((part1, part2), 1):
+        zipfile.ZipFile(io.BytesIO(data)).extractall(tmp_path / f"part{k}")
+    d = load_path(tmp_path)
+    assert len(d) == 10 and d.image_bytes("IMG_00009.jpg")[:2] == b"\xff\xd8"
 
 
 def test_osm_file():

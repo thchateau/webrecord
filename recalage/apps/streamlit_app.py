@@ -6,6 +6,7 @@ Toute la logique est dans le paquet `wrmatch` ; ce fichier ne fait que l'afficha
 from __future__ import annotations
 
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from wrmatch import export  # noqa: E402
 from wrmatch.damage import CLASSES, DAMAGE_COLUMNS, DEFAULT_MODEL, DamageDetector, detect_dataset, draw_boxes  # noqa: E402
-from wrmatch.io import load_bytes, load_path  # noqa: E402
+from wrmatch.io import load_bytes, load_path, merge  # noqa: E402
 from wrmatch.matching import DEFAULT_CLASSES, MatchParams  # noqa: E402
 from wrmatch.osm import load_osm_file  # noqa: E402
 from wrmatch.pipeline import get_network, run_matching  # noqa: E402
@@ -40,8 +41,9 @@ def street_color(name) -> list[int]:
 # --------------------------------------------------------------------- barre latérale
 with st.sidebar:
     st.header("1. Données")
-    up = st.file_uploader("Export WebRecord (ZIP), captures.csv ou .geojson",
-                          type=["zip", "csv", "geojson", "json"])
+    ups = st.file_uploader("Export WebRecord (ZIP), captures.csv ou .geojson",
+                           type=["zip", "csv", "geojson", "json"], accept_multiple_files=True,
+                           help="Un export découpé (…_part01de12_….zip, …) : sélectionner toutes les parties.")
     local_path = st.text_input("… ou chemin local (fichier ou dossier d'images)",
                                help="Pour les gros exports ou un dossier de JPEG géotagués sur cette machine.")
     osm_up = st.file_uploader("Fichier .osm local (optionnel, sinon Overpass)", type=["osm", "xml"])
@@ -68,7 +70,7 @@ with st.sidebar:
     color_by = st.radio("Couleur des points sur la carte", ["rue", "dégradation"], horizontal=True,
                         index=1 if damage_on else 0, disabled=not damage_on)
 
-    has_input = up is not None or bool(local_path.strip())
+    has_input = bool(ups) or bool(local_path.strip())
     go = st.button("Recaler", type="primary", width="stretch", disabled=not has_input)
 
 st.title("Recalage des images sur les rues OSM")
@@ -91,9 +93,12 @@ def load_dataset_path(path: str, mtime: float):
 
 
 try:
-    if up is not None:
-        ds = load_dataset(up.getvalue(), up.name)
-        src_id, src_name = up.file_id, up.name
+    if ups:
+        ups = sorted(ups, key=lambda u: u.name)
+        ds = merge([load_dataset(u.getvalue(), u.name) for u in ups])
+        src_id = "|".join(u.file_id for u in ups)
+        # Nom des exports : celui de la 1re partie, sans « _part01de12 » ni le nombre d'images.
+        src_name = ups[0].name if len(ups) == 1 else re.sub(r"_part\d+de\d+(_\d+img)?", "", ups[0].name)
     else:
         p = Path(local_path.strip()).expanduser()
         if not p.exists():

@@ -100,6 +100,14 @@ Android : menu ⋮ → *Ajouter à l'écran d'accueil*. Les modèles `.onnx` doi
   positifs couvrant toute la scène. Contrepartie : un véhicule ou un piéton
   *très* proche n'est pas flouté. Les zones ignorées sont listées dans le
   journal et comptées dans `captures.csv` (`n_ignored`).
+- **Longues sessions** : les images s'accumulent dans le stockage du navigateur
+  (comptez 300 à 500 Ko par image, soit 1,5 à 2,5 Go pour 100 km à 20 m).
+  L'export est découpé en ZIP d'au plus 200 Mo (réglage « Taille max d'un
+  ZIP », 0 = un seul fichier) : `webrecord_<date>_part01de12_…zip`, chacun
+  avec ses images, son `captures.csv` et son `captures.geojson`. Un ZIP unique
+  de plusieurs Go ferait planter l'onglet sur téléphone. En partage, chaque
+  partie demande un appui (« Partager la partie 2/12 »). Si le stockage est
+  plein, l'enregistrement s'arrête avec une alerte : exporter puis effacer.
 - **Pas de détecteur visages/plaques** dédié : le floutage porte sur la boîte
   entière de la personne ou du véhicule.
 - WASM mono-thread sur GitHub Pages (pas d'en-têtes COOP/COEP) : préférer un

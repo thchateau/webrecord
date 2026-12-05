@@ -18,7 +18,7 @@ def _plain(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def to_csv(result: MatchResult) -> bytes:
-    return _plain(result.table).to_csv(index=False).encode("utf-8")
+    return _plain(result.table).to_csv(index=False).encode("utf-8-sig")  # BOM : accents lus par Excel
 
 
 def to_excel(result: MatchResult) -> bytes:
@@ -27,7 +27,7 @@ def to_excel(result: MatchResult) -> bytes:
         _plain(result.table).to_excel(xw, sheet_name="images", index=False)
         result.by_street().to_excel(xw, sheet_name="par rue", index=False)
         if result.has_damage:
-            result.detections.to_excel(xw, sheet_name="dégradations", index=False)
+            result.detections.to_excel(xw, sheet_name="degradations", index=False)
     return buf.getvalue()
 
 
@@ -35,7 +35,7 @@ def detections_to_csv(result: MatchResult) -> bytes:
     """Une ligne par boîte détectée : image, rue, type, score, boîte en pixels."""
     if not result.has_damage:
         raise ValueError("pas de dégradations détectées dans ce résultat")
-    return result.detections.to_csv(index=False).encode("utf-8")
+    return result.detections.to_csv(index=False).encode("utf-8-sig")
 
 
 def to_geojson(result: MatchResult) -> bytes:
