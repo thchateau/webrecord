@@ -16,6 +16,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from wrmatch import export  # noqa: E402
+from wrmatch.damage import CLASSES, DAMAGE_COLUMNS, DEFAULT_MODEL, DamageDetector, detect_dataset, draw_boxes  # noqa: E402
 from wrmatch.io import load_bytes, load_path  # noqa: E402
 from wrmatch.matching import DEFAULT_CLASSES, MatchParams  # noqa: E402
 from wrmatch.osm import load_osm_file  # noqa: E402
@@ -53,6 +54,20 @@ with st.sidebar:
                         help="Évite de recaler sur les allées de parking ou accès privés.")
     classes = st.multiselect("Types de voies OSM", sorted(set(DEFAULT_CLASSES) | {"footway", "cycleway", "path", "track", "steps"}),
                              default=DEFAULT_CLASSES)
+
+    st.header("3. Dégradations")
+    if DEFAULT_MODEL.exists():
+        damage_on = st.toggle("Détecter les dégradations de chaussée", value=True,
+                              help=f"Modèle YOLO26 entraîné sur RDD2022 ({DEFAULT_MODEL.name}).")
+    else:
+        damage_on = False
+        st.caption(f"Modèle absent ({DEFAULT_MODEL}) : voir degradations/README.md.")
+    conf = st.slider("Seuil de confiance", 0.10, 0.90, 0.25, 0.05, disabled=not damage_on,
+                     help="Plus haut : moins de fausses détections, mais des dégradations manquées.")
+    show_boxes = st.toggle("Boîtes sur l'image", value=True, disabled=not damage_on)
+    color_by = st.radio("Couleur des points sur la carte", ["rue", "dégradation"], horizontal=True,
+                        index=1 if damage_on else 0, disabled=not damage_on)
+
     has_input = up is not None or bool(local_path.strip())
     go = st.button("Recaler", type="primary", width="stretch", disabled=not has_input)
 
@@ -115,26 +130,56 @@ if "net" not in st.session_state or st.session_state["net"][0] != key:
 
 # Le réseau est mis en cache : changer un paramètre relance seulement le recalage (instantané).
 res = run_matching(ds, params, network=st.session_state["net"][1])
+
+
+@st.cache_resource(show_spinner="Chargement du modèle de dégradations…")
+def get_detector(path: str, mtime: float) -> DamageDetector:
+    return DamageDetector(path)
+
+
+# Détection faite une fois par jeu de données, à seuil bas (0,1) ; le curseur filtre ensuite.
+if damage_on and ds.has_images:
+    cache = st.session_state.setdefault("detections", {})
+    if src_id not in cache:
+        det = get_detector(str(DEFAULT_MODEL), DEFAULT_MODEL.stat().st_mtime)
+        bar = st.progress(0.0, "Détection des dégradations…")
+        cache[src_id] = detect_dataset(ds, det, conf=0.1,
+                                       progress=lambda i, n: bar.progress(i / n, f"Dégradations : image {i}/{n}"))
+        bar.empty()
+    res = res.with_damage(cache[src_id], conf=conf)
+elif damage_on:
+    st.warning("Les images ne sont pas dans les données chargées : détection des dégradations impossible.")
 t = res.table
 
 # --------------------------------------------------------------------- synthèse
 s = res.stats()
-c = st.columns(6)
+c = st.columns(len(s))
 for col, (k, v) in zip(c, s.items()):
     col.metric(k, v if v is not None else "–")
 st.caption(f"Réseau : {len(res.network)} voies ({res.network.source}). Données © contributeurs OpenStreetMap (ODbL).")
 
 # --------------------------------------------------------------------- carte
-streets = [{**s_, "filename": s_["name"], "street_txt": s_["highway"], "dist_txt": ""} for s_ in res.streets_for_map()]
+streets = [{**s_, "filename": s_["name"], "street_txt": s_["highway"], "dist_txt": "", "dmg_txt": ""} for s_ in res.streets_for_map()]
+def damage_color(row) -> list[int]:
+    """Couleur du type de dégradation le plus fréquent sur l'image, gris si aucune."""
+    counts = [(row[c.column], c.color) for c in CLASSES.values()]
+    n, color = max(counts, key=lambda x: x[0])
+    return list(color) if n > 0 else [175, 175, 175]
+
+
+by_damage = res.has_damage and color_by == "dégradation"
 pts = t.assign(
-    color=t["street"].map(street_color),
+    color=t.apply(damage_color, axis=1) if by_damage else t["street"].map(street_color),
+    radius=t["n_degradations"].map(lambda n: 3.2 if n else 1.8) if by_damage else 2.2,
     street_txt=t["street"].fillna("— aucune rue —"),
     dist_txt=t["snap_dist_m"].map(lambda v: "" if pd.isna(v) else f"{v:.1f} m"),
+    dmg_txt=(t["degradations"].replace("", "aucune dégradation") if res.has_damage else ""),
 )
 snapped = pts.dropna(subset=["snap_lat"])
 links = snapped[["lon", "lat", "snap_lon", "snap_lat"]].to_dict("records")
-pts_records = pts[["filename", "lat", "lon", "street_txt", "dist_txt", "match_status"]].to_dict("records")
-snap_records = snapped[["filename", "snap_lat", "snap_lon", "street_txt", "dist_txt", "match_status", "color"]].to_dict("records")
+pts_records = pts[["filename", "lat", "lon", "street_txt", "dist_txt", "match_status", "dmg_txt"]].to_dict("records")
+snap_records = snapped[["filename", "snap_lat", "snap_lon", "street_txt", "dist_txt", "match_status", "color",
+                        "radius", "dmg_txt"]].to_dict("records")
 
 layers = [
     pdk.Layer("PathLayer", streets, id="streets", get_path="path", get_color=[90, 90, 90, 110],
@@ -144,12 +189,12 @@ layers = [
     pdk.Layer("ScatterplotLayer", pts_records, id="gps", get_position=["lon", "lat"],
               get_fill_color=[230, 80, 60, 160], get_radius=1.8, radius_min_pixels=3, pickable=True),
     pdk.Layer("ScatterplotLayer", snap_records, id="snapped", get_position=["snap_lon", "snap_lat"],
-              get_fill_color="color", get_radius=2.2, radius_min_pixels=4, stroked=True,
+              get_fill_color="color", get_radius="radius", radius_min_pixels=4, stroked=True,
               get_line_color=[255, 255, 255], line_width_min_pixels=1, pickable=True),
 ]
 view = pdk.data_utils.compute_view(t[["lon", "lat"]].values.tolist(), view_proportion=1)
 view.zoom = min(18, max(3, view.zoom - 0.3))
-tooltip = {"html": "<b>{filename}</b><br/>{street_txt} {dist_txt}",
+tooltip = {"html": "<b>{filename}</b><br/>{street_txt} {dist_txt}" + ("<br/>{dmg_txt}" if res.has_damage else ""),
            "style": {"fontSize": "12px"}}
 
 # Panneau image fixe à l'écran pendant qu'on parcourt la carte et le tableau.
@@ -158,7 +203,13 @@ st.markdown("<style>[data-testid=stLayoutWrapper]:has(> .st-key-image_panel)"
 left, right = st.columns([3, 2])
 with left:
     st.subheader("Carte")
-    st.caption("Rouge : position GPS · couleur : position recalée (une couleur par rue) · trait : déplacement.")
+    if by_damage:
+        legend = " · ".join(f"<span style='color:rgb{c.color}'>●</span> {c.label}" for c in CLASSES.values())
+        st.caption("Position recalée colorée par dégradation principale (gros point) : " + legend
+                   + " · <span style='color:#aaa'>●</span> aucune · rouge pâle : position GPS.",
+                   unsafe_allow_html=True)
+    else:
+        st.caption("Rouge : position GPS · couleur : position recalée (une couleur par rue) · trait : déplacement.")
     sel = st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=view, tooltip=tooltip, map_style=None),
                           on_select="rerun", selection_mode="single-object", key="map", height=560)
 
@@ -172,9 +223,15 @@ for layer_id in ("snapped", "gps"):
 
 with left:
     st.subheader("Images et rues")
-    view_cols = ["filename", "street", "match_status", "snap_dist_m", "highway", "alt_street", "time"]
-    status_filter = st.segmented_control("Afficher", ["toutes", "ambigu", "aucune rue"], default="toutes")
-    tv = t if status_filter in (None, "toutes") else t[t["match_status"] == status_filter]
+    view_cols = ["filename", "street", "degradations", "match_status", "snap_dist_m", "highway", "alt_street", "time"]
+    filters = ["toutes", "ambigu", "aucune rue"] + (["dégradées"] if res.has_damage else [])
+    status_filter = st.segmented_control("Afficher", filters, default="toutes")
+    if status_filter in (None, "toutes"):
+        tv = t
+    elif status_filter == "dégradées":
+        tv = t[t["n_degradations"] > 0]
+    else:
+        tv = t[t["match_status"] == status_filter]
     shown = tv[[c for c in view_cols if c in tv.columns]].copy()
     shown["alt_street"] = shown["alt_street"].fillna("")
     shown["street"] = shown["street"].fillna("— aucune rue —")
@@ -182,7 +239,7 @@ with left:
         shown, hide_index=True, width="stretch",
         on_select="rerun", selection_mode="single-row", key="table", height=360,
         column_config={
-            "filename": "Image", "street": "Rue", "match_status": "Statut",
+            "filename": "Image", "street": "Rue", "match_status": "Statut", "degradations": "Dégradations",
             "snap_dist_m": st.column_config.NumberColumn("Distance (m)", format="%.1f"),
             "highway": "Type OSM", "alt_street": "Autre rue possible",
             "time": st.column_config.DatetimeColumn("Heure", format="DD/MM HH:mm:ss"),
@@ -198,10 +255,21 @@ with right, st.container(key="image_panel"):
     else:
         row = t[t["filename"] == selected].iloc[0]
         img = ds.image_bytes(selected)
+        boxes = res.detections[res.detections["filename"] == selected] if res.has_damage else None
         if img:
-            st.image(img, caption=selected, width="stretch")
+            if boxes is not None and show_boxes and len(boxes):
+                st.image(draw_boxes(img, boxes), caption=selected, width="stretch")
+            else:
+                st.image(img, caption=selected, width="stretch")
         else:
             st.caption(f"{selected} (image non disponible dans les données chargées)")
+        if boxes is not None:
+            if len(boxes):
+                st.markdown("**Dégradations :** " + " · ".join(
+                    f"<span style='color:rgb{CLASSES[b.code].color}'>■</span> {b.label} ({b.score:.2f})"
+                    for b in boxes.sort_values("score", ascending=False).itertuples()), unsafe_allow_html=True)
+            else:
+                st.markdown(f"**Dégradations :** aucune au seuil {res.damage_conf:.2f}")
         st.markdown(
             f"**Rue :** {row['street'] if pd.notna(row['street']) else '—'}  \n"
             f"**Statut :** {row['match_status']}"
@@ -213,16 +281,32 @@ with right, st.container(key="image_panel"):
         )
 
 st.subheader("Synthèse par rue")
-st.dataframe(res.by_street(), hide_index=True, width="stretch", column_config={
+bs = res.by_street()
+street_cfg = {
     "street": "Rue", "n_images": "Images", "first_image": "Première image",
     "last_image": "Dernière image", "mean_dist_m": st.column_config.NumberColumn("Distance moy. (m)", format="%.1f"),
-})
+}
+if res.has_damage:
+    st.caption(f"Dégradations détectées au seuil {res.damage_conf:.2f} (nombre de boîtes par type). "
+               "Rues triées par nombre d'images dégradées.")
+    bs = bs[["street", "n_images", "n_images_degradees", "part_degradee_pct", *DAMAGE_COLUMNS,
+             "mean_dist_m", "first_image", "last_image"]]
+    street_cfg |= {
+        "n_images_degradees": "Images dégradées",
+        "part_degradee_pct": st.column_config.ProgressColumn("Part dégradée", format="%d %%", min_value=0,
+                                                              max_value=100),
+        **{c.column: st.column_config.NumberColumn(c.label.capitalize()) for c in CLASSES.values()},
+    }
+st.dataframe(bs, hide_index=True, width="stretch", column_config=street_cfg)
 
 st.subheader("Exports")
 base = Path(src_name).stem
-d1, d2, d3 = st.columns(3)
+d1, d2, d3, d4 = st.columns(4)
 d1.download_button("CSV (images → rue)", export.to_csv(res), f"{base}_rues.csv", "text/csv", width="stretch")
 d2.download_button("Excel (images + synthèse)", export.to_excel(res), f"{base}_rues.xlsx",
                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
 d3.download_button("GeoJSON (points recalés)", export.to_geojson(res), f"{base}_recale.geojson",
                    "application/geo+json", width="stretch")
+if res.has_damage:
+    d4.download_button("CSV dégradations (boîtes)", export.detections_to_csv(res), f"{base}_degradations.csv",
+                       "text/csv", width="stretch")

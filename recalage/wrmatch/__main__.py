@@ -20,6 +20,9 @@ def main(argv=None) -> int:
     ap.add_argument("--max-dist", type=float, default=30, help="distance max à la rue (m)")
     ap.add_argument("--heading-weight", type=float, default=10, help="pénalité (m) pour une rue perpendiculaire au cap")
     ap.add_argument("--cache", default=str(DEFAULT_CACHE), help="dossier de cache des tuiles OSM")
+    ap.add_argument("--damage", nargs="?", const="default", metavar="MODELE.onnx",
+                    help="détecter les dégradations de chaussée (modèle ONNX ; défaut : models/road_damage_yolo26s.onnx)")
+    ap.add_argument("--conf", type=float, default=0.25, help="seuil de confiance des dégradations")
     a = ap.parse_args(argv)
 
     ds = load_path(a.input)
@@ -29,6 +32,14 @@ def main(argv=None) -> int:
     res = run_matching(ds, params, network=net, cache_dir=a.cache,
                        progress=lambda i, n: print(f"\rtuiles OSM {i}/{n}", end="", file=sys.stderr))
     print(file=sys.stderr)
+    if a.damage:
+        from .damage import DEFAULT_MODEL, DamageDetector, detect_dataset
+
+        det = DamageDetector(DEFAULT_MODEL if a.damage == "default" else a.damage)
+        boxes = detect_dataset(ds, det, conf=min(a.conf, 0.1),
+                               progress=lambda i, n: print(f"\rdégradations {i}/{n}", end="", file=sys.stderr))
+        print(file=sys.stderr)
+        res = res.with_damage(boxes, conf=a.conf)
     for k, v in res.stats().items():
         print(f"  {k} : {v}", file=sys.stderr)
 
@@ -36,6 +47,10 @@ def main(argv=None) -> int:
     data = {".xlsx": export.to_excel, ".geojson": export.to_geojson}.get(out.suffix.lower(), export.to_csv)(res)
     out.write_bytes(data)
     print(f"→ {out}", file=sys.stderr)
+    if res.has_damage and out.suffix.lower() == ".csv":
+        boxes_out = out.with_name(out.stem + "_degradations.csv")
+        boxes_out.write_bytes(export.detections_to_csv(res))
+        print(f"→ {boxes_out} (une ligne par boîte)", file=sys.stderr)
     return 0
 
 

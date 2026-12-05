@@ -39,6 +39,41 @@ seul le recalage est relancé, sans retélécharger OSM.
 .venv/bin/python -m wrmatch webrecord_export.zip -o rues.csv --osm zone.osm   # sans Internet
 ```
 
+## Dégradations de chaussée
+
+Si le modèle `models/road_damage_yolo26s.onnx` est présent, chaque image est
+analysée par le détecteur YOLO26 entraîné sur RDD2022 (voir
+`../degradations/`) : fissures longitudinales, fissures transversales,
+faïençage, nids de poule.
+
+- **Tableau image → rue** : colonne `degradations` (« 2 fissures
+  longitudinales, 1 nid de poule ») et un compte par type.
+- **Synthèse par rue** : nombre et part d'images dégradées, nombre de
+  dégradations de chaque type ; rues triées des plus dégradées aux moins
+  dégradées.
+- **Image** : boîtes englobantes dessinées (une couleur par type, avec le
+  score).
+- **Carte** : points colorés par dégradation principale (option « rue » pour
+  revenir aux couleurs par rue).
+- **Exports** : colonnes ajoutées au CSV, onglet « dégradations » dans
+  l'Excel (une ligne par boîte), CSV des boîtes.
+
+Le modèle tourne une seule fois par jeu de données (environ 20 ms par image
+sur un Mac M4 Pro) ; le curseur « Seuil de confiance » filtre ensuite les
+détections sans relancer le modèle.
+
+En ligne de commande : `--damage` (et `--conf 0.3` pour changer le seuil).
+
+```bash
+.venv/bin/python -m wrmatch webrecord_export.zip -o rues.xlsx --damage
+```
+
+Pour un autre modèle : `--damage chemin/modele.onnx` (sortie d'`export_onnx.py`).
+
+Le modèle a été entraîné sur des photos de route japonaises, indiennes,
+tchèques, américaines et chinoises ; sa précision sur des routes françaises
+n'a pas été mesurée.
+
 ## Méthode
 
 Pour chaque image, les tronçons OSM (`highway=*`) à moins de *d_max* sont
@@ -85,10 +120,13 @@ wrmatch/            ← logique, sans dépendance à l'interface
   pipeline.py       API publique : run_matching() → MatchResult
   export.py         CSV, Excel, GeoJSON
   __main__.py       CLI
+  damage.py         détection des dégradations (ONNX Runtime) et dessin des boîtes
 apps/
   streamlit_app.py  interface Streamlit (affichage uniquement)
+models/             modèle ONNX des dégradations
 tests/              tests hors-ligne (réseau synthétique)
 tools/make_demo.py  faux export le long de rues réelles, avec vérité terrain
+                    (--photos DIR : vraies photos de route au lieu de vignettes)
 ```
 
 Pour changer de frontend (FastAPI + carte MapLibre, application de bureau…),

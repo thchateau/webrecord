@@ -26,7 +26,16 @@ def to_excel(result: MatchResult) -> bytes:
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         _plain(result.table).to_excel(xw, sheet_name="images", index=False)
         result.by_street().to_excel(xw, sheet_name="par rue", index=False)
+        if result.has_damage:
+            result.detections.to_excel(xw, sheet_name="dégradations", index=False)
     return buf.getvalue()
+
+
+def detections_to_csv(result: MatchResult) -> bytes:
+    """Une ligne par boîte détectée : image, rue, type, score, boîte en pixels."""
+    if not result.has_damage:
+        raise ValueError("pas de dégradations détectées dans ce résultat")
+    return result.detections.to_csv(index=False).encode("utf-8")
 
 
 def to_geojson(result: MatchResult) -> bytes:

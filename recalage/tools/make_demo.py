@@ -35,6 +35,8 @@ def main():
     ap.add_argument("--noise", type=float, default=5.0, help="écart-type du bruit GPS (m)")
     ap.add_argument("--step", type=float, default=20.0)
     ap.add_argument("-o", "--output", default="demo.zip")
+    ap.add_argument("--photos", help="dossier de vraies photos de route à utiliser à la place des vignettes "
+                                     "(ex. images de validation RDD2022), pour tester la détection de dégradations")
     a = ap.parse_args()
     rnd = random.Random(0)
 
@@ -52,6 +54,10 @@ def main():
     best = sorted(((max(ls, key=lambda l: l.length), n) for n, ls in named.items()),
                   key=lambda t: -t[0].length)[: a.streets]
 
+    photos = sorted(Path(a.photos).glob("*.jpg")) if a.photos else []
+    if photos:
+        rnd_ph = random.Random(1)
+        rnd_ph.shuffle(photos)
     rows, images = [], []
     t0 = 1_764_842_400_000  # horodatage fictif
     i = 0
@@ -67,9 +73,16 @@ def main():
             lon, lat = inv.transform(x, y)
             heading_noisy = (heading + rnd.gauss(0, 8)) % 360
             fn = f"IMG_DEMO_{i:05d}.jpg"
+            if photos:
+                ph = photos[i % len(photos)]
+                data = ph.read_bytes()
+                with Image.open(ph) as im:
+                    w, h = im.size
+            else:
+                data, (w, h) = _thumb(fn, name), (320, 180)
             rows.append(f"{fn},{_iso(t0 + i * 1500)},{lat:.7f},{lon:.7f},400,{a.noise:.1f},13.9,{heading_noisy:.1f},"
-                        f"0,false,{i * a.step:.1f},0,0,0,0,10,320,180,true,{name}")
-            images.append((fn, _thumb(fn, name)))
+                        f"0,false,{i * a.step:.1f},0,0,0,0,10,{w},{h},true,{name}")
+            images.append((fn, data))
             d += a.step
             i += 1
 

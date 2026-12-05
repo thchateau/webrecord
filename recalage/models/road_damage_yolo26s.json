@@ -1,0 +1,30 @@
+{
+  "model": "best.pt",
+  "onnx": "best.onnx",
+  "imgsz": [
+    640,
+    640
+  ],
+  "names": {
+    "0": "D00",
+    "1": "D10",
+    "2": "D20",
+    "3": "D40"
+  },
+  "input": {
+    "name": "images",
+    "layout": "NCHW",
+    "color": "RGB",
+    "scale": "0-1",
+    "letterbox": "centré, remplissage 114"
+  },
+  "output": {
+    "name": "output0",
+    "shape": [
+      1,
+      8,
+      8400
+    ],
+    "format": "[1, 4+nc, N] cx cy w h puis un score par classe, NMS à faire (IoU 0,7)"
+  }
+}
