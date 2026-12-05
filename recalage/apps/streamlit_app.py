@@ -22,6 +22,7 @@ from wrmatch.io import load_bytes, load_path, merge  # noqa: E402
 from wrmatch.matching import DEFAULT_CLASSES, MatchParams  # noqa: E402
 from wrmatch.osm import load_osm_file  # noqa: E402
 from wrmatch.pipeline import get_network, run_matching  # noqa: E402
+from wrmatch.segments import CONDITIONS, DEFAULT_WEIGHTS, NOT_COVERED, condition_of  # noqa: E402
 
 st.set_page_config(page_title="WebRecord – recalage OSM", page_icon="🗺️", layout="wide")
 
@@ -68,7 +69,18 @@ with st.sidebar:
                      help="Plus haut : moins de fausses détections, mais des dégradations manquées.")
     show_boxes = st.toggle("Boîtes sur l'image", value=True, disabled=not damage_on)
     color_by = st.radio("Couleur des points sur la carte", ["rue", "dégradation"], horizontal=True,
-                        index=1 if damage_on else 0, disabled=not damage_on)
+                        index=1 if damage_on else 0, disabled=not damage_on,
+                        help="Sans effet quand les segments colorés sont affichés (points blancs).")
+
+    st.header("4. Segments")
+    seg_len = st.slider("Longueur d'un segment (m)", 50, 300, 100, 25,
+                        help="Chaque rue parcourue est coupée en parts égales d'environ cette longueur.")
+    show_segments = st.toggle("Segments colorés par état sur la carte", value=True, disabled=not damage_on)
+    with st.expander("Poids des dégradations (score)"):
+        st.caption("score = 100 / (1 + Σ poids × nombre de boîtes / nombre d'images)")
+        weights = {code: st.number_input(c.label.capitalize(), 0.0, 10.0, DEFAULT_WEIGHTS[code], 0.5, key=f"w_{code}",
+                                         disabled=not damage_on)
+                   for code, c in CLASSES.items()}
 
     has_input = bool(ups) or bool(local_path.strip())
     go = st.button("Recaler", type="primary", width="stretch", disabled=not has_input)
@@ -154,6 +166,8 @@ if damage_on and ds.has_images:
     res = res.with_damage(cache[src_id], conf=conf)
 elif damage_on:
     st.warning("Les images ne sont pas dans les données chargées : détection des dégradations impossible.")
+res = res.with_segments(seg_len, weights)
+segs = res.by_segment()
 t = res.table
 
 # --------------------------------------------------------------------- synthèse
@@ -172,10 +186,13 @@ def damage_color(row) -> list[int]:
     return list(color) if n > 0 else [175, 175, 175]
 
 
-by_damage = res.has_damage and color_by == "dégradation"
+seg_layer = res.has_damage and show_segments
+# Segments affichés : petits points blancs pour laisser voir la couleur des segments.
+by_damage = res.has_damage and color_by == "dégradation" and not seg_layer
 pts = t.assign(
-    color=t.apply(damage_color, axis=1) if by_damage else t["street"].map(street_color),
-    radius=t["n_degradations"].map(lambda n: 3.2 if n else 1.8) if by_damage else 2.2,
+    color=[[255, 255, 255]] * len(t) if seg_layer else
+    (t.apply(damage_color, axis=1) if by_damage else t["street"].map(street_color)),
+    radius=1.2 if seg_layer else (t["n_degradations"].map(lambda n: 3.2 if n else 1.8) if by_damage else 2.2),
     street_txt=t["street"].fillna("— aucune rue —"),
     dist_txt=t["snap_dist_m"].map(lambda v: "" if pd.isna(v) else f"{v:.1f} m"),
     dmg_txt=(t["degradations"].replace("", "aucune dégradation") if res.has_damage else ""),
@@ -186,16 +203,33 @@ pts_records = pts[["filename", "lat", "lon", "street_txt", "dist_txt", "match_st
 snap_records = snapped[["filename", "snap_lat", "snap_lon", "street_txt", "dist_txt", "match_status", "color",
                         "radius", "dmg_txt"]].to_dict("records")
 
+seg_records = []
+if seg_layer:
+    for r in segs.to_dict("records"):
+        cond = condition_of(r["score"]) if r["n_images"] else NOT_COVERED
+        seg_records.append({
+            "path": r["path"], "segment_id": r["segment_id"], "filename": r["segment"],
+            "street_txt": f"score {r['score']:.0f} – {cond.label}" if r["n_images"] else cond.label,
+            "dist_txt": f"· {r['n_images']} image(s)",
+            "dmg_txt": r["degradations"] or "aucune degradation", "color": [*cond.color, 230],
+        })
+
 layers = [
     pdk.Layer("PathLayer", streets, id="streets", get_path="path", get_color=[90, 90, 90, 110],
               width_min_pixels=2, get_width=3, pickable=True),
-    pdk.Layer("LineLayer", links, id="links", get_source_position=["lon", "lat"],
-              get_target_position=["snap_lon", "snap_lat"], get_color=[220, 50, 50, 200], get_width=1.5),
-    pdk.Layer("ScatterplotLayer", pts_records, id="gps", get_position=["lon", "lat"],
-              get_fill_color=[230, 80, 60, 160], get_radius=1.8, radius_min_pixels=3, pickable=True),
+    *([pdk.Layer("PathLayer", seg_records, id="segments", get_path="path", get_color="color",
+                 width_min_pixels=7, get_width=8, cap_rounded=False, pickable=True)] if seg_layer else []),
+    # Avec les segments, on masque positions GPS et traits de recalage pour la lisibilité.
+    *([] if seg_layer else [
+        pdk.Layer("LineLayer", links, id="links", get_source_position=["lon", "lat"],
+                  get_target_position=["snap_lon", "snap_lat"], get_color=[220, 50, 50, 200], get_width=1.5),
+        pdk.Layer("ScatterplotLayer", pts_records, id="gps", get_position=["lon", "lat"],
+                  get_fill_color=[230, 80, 60, 160], get_radius=1.8, radius_min_pixels=3, pickable=True),
+    ]),
     pdk.Layer("ScatterplotLayer", snap_records, id="snapped", get_position=["snap_lon", "snap_lat"],
-              get_fill_color="color", get_radius="radius", radius_min_pixels=4, stroked=True,
-              get_line_color=[255, 255, 255], line_width_min_pixels=1, pickable=True),
+              get_fill_color="color", get_radius="radius", radius_min_pixels=2 if seg_layer else 4, stroked=True,
+              get_line_color=[60, 60, 60] if seg_layer else [255, 255, 255], line_width_min_pixels=1,
+              pickable=True),
 ]
 view = pdk.data_utils.compute_view(t[["lon", "lat"]].values.tolist(), view_proportion=1)
 view.zoom = min(18, max(3, view.zoom - 0.3))
@@ -208,7 +242,12 @@ st.markdown("<style>[data-testid=stLayoutWrapper]:has(> .st-key-image_panel)"
 left, right = st.columns([3, 2])
 with left:
     st.subheader("Carte")
-    if by_damage:
+    if seg_layer:
+        st.caption(f"Segments de ~{seg_len} m colorés par score : " + " · ".join(
+            f"<span style='color:rgb{c.color}'>▬</span> {c.label} (≥ {c.min_score})" if c.min_score > 0
+            else f"<span style='color:rgb{c.color}'>▬</span> {c.label}" for c in [*CONDITIONS, NOT_COVERED])
+            + ". Points blancs : images. Cliquer un segment filtre le tableau des images.", unsafe_allow_html=True)
+    elif by_damage:
         legend = " · ".join(f"<span style='color:rgb{c.color}'>●</span> {c.label}" for c in CLASSES.values())
         st.caption("Position recalée colorée par dégradation principale (gros point) : " + legend
                    + " · <span style='color:#aaa'>●</span> aucune · rouge pâle : position GPS.",
@@ -225,10 +264,11 @@ for layer_id in ("snapped", "gps"):
     if objs.get(layer_id):
         selected = objs[layer_id][0].get("filename")
         break
+sel_segment = objs["segments"][0].get("segment_id") if objs.get("segments") else None
 
 with left:
     st.subheader("Images et rues")
-    view_cols = ["filename", "street", "degradations", "match_status", "snap_dist_m", "highway", "alt_street", "time"]
+    view_cols = ["filename", "street", "segment", "degradations", "match_status", "snap_dist_m", "highway", "alt_street", "time"]
     filters = ["toutes", "ambigu", "aucune rue"] + (["dégradées"] if res.has_damage else [])
     status_filter = st.segmented_control("Afficher", filters, default="toutes")
     if status_filter in (None, "toutes"):
@@ -237,6 +277,10 @@ with left:
         tv = t[t["n_degradations"] > 0]
     else:
         tv = t[t["match_status"] == status_filter]
+    if sel_segment is not None:
+        tv = tv[tv["segment_id"] == sel_segment]
+        st.caption(f"Segment sélectionné sur la carte : **{segs.set_index('segment_id').loc[sel_segment, 'segment']}** "
+                   "(cliquer ailleurs sur la carte pour tout afficher).")
     shown = tv[[c for c in view_cols if c in tv.columns]].copy()
     shown["alt_street"] = shown["alt_street"].fillna("")
     shown["street"] = shown["street"].fillna("— aucune rue —")
@@ -244,7 +288,8 @@ with left:
         shown, hide_index=True, width="stretch",
         on_select="rerun", selection_mode="single-row", key="table", height=360,
         column_config={
-            "filename": "Image", "street": "Rue", "match_status": "Statut", "degradations": "Dégradations",
+            "filename": "Image", "street": "Rue", "segment": "Segment", "match_status": "Statut",
+            "degradations": "Dégradations",
             "snap_dist_m": st.column_config.NumberColumn("Distance (m)", format="%.1f"),
             "highway": "Type OSM", "alt_street": "Autre rue possible",
             "time": st.column_config.DatetimeColumn("Heure", format="DD/MM HH:mm:ss"),
@@ -252,6 +297,15 @@ with left:
     )
     if ev.selection.rows:
         selected = tv.iloc[ev.selection.rows[0]]["filename"]
+
+def segment_text(seg_id) -> str:
+    if seg_id is None or pd.isna(seg_id):
+        return ""
+    r = segs.set_index("segment_id").loc[int(seg_id)]
+    if "score" in r and pd.notna(r["score"]):
+        return f"{r['segment']} — score {r['score']:.0f} ({r['etat']}, {r['n_images']} images)"
+    return str(r["segment"])
+
 
 with right, st.container(key="image_panel"):
     st.subheader("Image")
@@ -277,7 +331,8 @@ with right, st.container(key="image_panel"):
                 st.markdown(f"**Dégradations :** aucune au seuil {res.damage_conf:.2f}")
         st.markdown(
             f"**Rue :** {row['street'] if pd.notna(row['street']) else '—'}  \n"
-            f"**Statut :** {row['match_status']}"
+            + (f"**Segment :** {seg_txt}  \n" if (seg_txt := segment_text(row.get("segment_id"))) else "")
+            + f"**Statut :** {row['match_status']}"
             + (f" (autre possibilité : {row['alt_street']})" if pd.notna(row.get('alt_street')) else "") + "  \n"
             f"**GPS :** {row['lat']:.6f}, {row['lon']:.6f}  \n"
             + (f"**Recalé :** {row['snap_lat']:.6f}, {row['snap_lon']:.6f} ({row['snap_dist_m']:.1f} m)  \n"
@@ -285,6 +340,13 @@ with right, st.container(key="image_panel"):
             + (f"**Cap :** {row['heading_deg']:.0f}°" if pd.notna(row.get('heading_deg')) else "")
         )
 
+SCORE_CFG = {
+    "score": st.column_config.ProgressColumn("Score", format="%d", min_value=0, max_value=100,
+                                             help="100 = aucune dégradation"),
+    "etat": "État",
+    "indice": st.column_config.NumberColumn("Indice", format="%.2f",
+                                            help="Somme pondérée des dégradations par image"),
+}
 st.subheader("Synthèse par rue")
 bs = res.by_street()
 street_cfg = {
@@ -293,10 +355,11 @@ street_cfg = {
 }
 if res.has_damage:
     st.caption(f"Dégradations détectées au seuil {res.damage_conf:.2f} (nombre de boîtes par type). "
-               "Rues triées par nombre d'images dégradées.")
-    bs = bs[["street", "n_images", "n_images_degradees", "part_degradee_pct", *DAMAGE_COLUMNS,
-             "mean_dist_m", "first_image", "last_image"]]
+               "Rues triées de la plus dégradée (score le plus bas) à la meilleure.")
+    bs = bs[["street", "score", "etat", "indice", "n_images", "n_images_degradees", "part_degradee_pct",
+             *DAMAGE_COLUMNS, "mean_dist_m", "first_image", "last_image"]]
     street_cfg |= {
+        **SCORE_CFG,
         "n_images_degradees": "Images dégradées",
         "part_degradee_pct": st.column_config.ProgressColumn("Part dégradée", format="%d %%", min_value=0,
                                                               max_value=100),
@@ -304,9 +367,24 @@ if res.has_damage:
     }
 st.dataframe(bs, hide_index=True, width="stretch", column_config=street_cfg)
 
+st.subheader(f"Synthèse par segment (~{seg_len} m)")
+seg_cols = ["segment", "n_images", "first_image"]
+seg_cfg = {"segment": "Segment", "n_images": "Images", "first_image": "Première image",
+           "length_m": st.column_config.NumberColumn("Longueur (m)", format="%.0f")}
+if res.has_damage:
+    w_txt = ", ".join(f"{CLASSES[k].label} {v:g}" for k, v in res.weights.items())
+    st.caption(f"Score = 100 / (1 + indice), indice = somme pondérée des dégradations par image ({w_txt}). "
+               "Segments triés du plus dégradé au meilleur ; « non couvert » : aucune image sur ce segment.")
+    seg_cols = ["segment", "score", "etat", "indice", "n_images", "n_images_degradees", *DAMAGE_COLUMNS,
+                "length_m", "first_image"]
+    seg_cfg |= {**SCORE_CFG, "n_images_degradees": "Images dégradées",
+                **{c.column: st.column_config.NumberColumn(c.label.capitalize()) for c in CLASSES.values()}}
+st.dataframe(segs[seg_cols].assign(etat=segs["etat"].fillna("non couvert")) if "etat" in seg_cols else segs[seg_cols],
+             hide_index=True, width="stretch", column_config=seg_cfg, height=320)
+
 st.subheader("Exports")
 base = Path(src_name).stem
-d1, d2, d3, d4 = st.columns(4)
+d1, d2, d3, d4, d5 = st.columns(5)
 d1.download_button("CSV (images → rue)", export.to_csv(res), f"{base}_rues.csv", "text/csv", width="stretch")
 d2.download_button("Excel (images + synthèse)", export.to_excel(res), f"{base}_rues.xlsx",
                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
@@ -315,3 +393,5 @@ d3.download_button("GeoJSON (points recalés)", export.to_geojson(res), f"{base}
 if res.has_damage:
     d4.download_button("CSV dégradations (boîtes)", export.detections_to_csv(res), f"{base}_degradations.csv",
                        "text/csv", width="stretch")
+d5.download_button("GeoJSON (segments)", export.segments_to_geojson(res), f"{base}_segments.geojson",
+                   "application/geo+json", width="stretch")

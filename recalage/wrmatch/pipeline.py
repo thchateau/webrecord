@@ -1,7 +1,7 @@
 """Point d'entrée unique pour les interfaces (Streamlit, CLI, API...)."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -11,6 +11,7 @@ from .damage import CLASSES, DAMAGE_COLUMNS
 from .io import Dataset
 from .matching import MatchParams, match_points, street_geometries
 from .osm import StreetNetwork, fetch_network
+from .segments import DEFAULT_WEIGHTS, build_segments, condition_of, damage_index, score_of
 
 DEFAULT_CACHE = Path.home() / ".cache" / "wrmatch" / "osm_tiles"
 
@@ -28,6 +29,9 @@ class MatchResult:
     params: MatchParams
     detections: pd.DataFrame | None = None   # une ligne par boîte retenue (seuil appliqué)
     damage_conf: float | None = None
+    segments: pd.DataFrame | None = None     # géométrie des segments (with_segments)
+    segment_length_m: float | None = None
+    weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))  # poids par code (D00…)
 
     @property
     def has_damage(self) -> bool:
@@ -58,6 +62,56 @@ class MatchResult:
             cols.insert(pos, c)
         return replace(self, table=t[cols], detections=det.reset_index(drop=True), damage_conf=conf)
 
+    def with_segments(self, length_m: float = 100.0, weights: dict[str, float] | None = None) -> "MatchResult":
+        """Découpe les rues parcourues en segments d'environ `length_m` (voir wrmatch.segments).
+
+        Ajoute au tableau `segment_id` et `segment` (libellé). `weights` : poids par
+        code de dégradation pour le score (défaut : segments.DEFAULT_WEIGHTS).
+        """
+        segs, ids = build_segments(self.table, self.network, self.params.highway_classes, length_m)
+        t = self.table.drop(columns=[c for c in ("segment_id", "segment") if c in self.table.columns])
+        pos = t.columns.get_loc("street") + 1
+        t.insert(pos, "segment_id", ids)
+        t.insert(pos + 1, "segment", ids.map(segs.set_index("segment_id")["segment"]) if len(segs) else None)
+        return replace(self, table=t, segments=segs, segment_length_m=length_m,
+                       weights={**DEFAULT_WEIGHTS, **(weights or self.weights)})
+
+    def _damage_stats(self, g, n_images: pd.Series) -> pd.DataFrame:
+        """Colonnes de dégradations et score pour un groupby du tableau (par rue ou par segment)."""
+        df = pd.DataFrame(index=n_images.index)
+        df["n_images_degradees"] = g["n_degradations"].apply(lambda s: int((s > 0).sum())).reindex(df.index).fillna(0).astype(int)
+        df["part_degradee_pct"] = (100 * df["n_images_degradees"] / n_images.where(n_images > 0)).round(0)
+        for c in DAMAGE_COLUMNS:
+            df[c] = g[c].sum().reindex(df.index).fillna(0).astype(int)
+        df["degradations"] = df.apply(_summary, axis=1)
+        df["indice"] = damage_index(df, n_images, self.weights).round(2)
+        df["score"] = score_of(df["indice"])
+        df["etat"] = df["score"].map(lambda v: condition_of(v).label)
+        return df
+
+    def by_segment(self) -> pd.DataFrame:
+        """Une ligne par segment : images, dégradations, indice pondéré, score 0–100 et état.
+
+        Trié du plus dégradé au meilleur (segments non couverts à la fin).
+        """
+        if self.segments is None:
+            raise ValueError("appeler d'abord with_segments()")
+        segs = self.segments.set_index("segment_id")
+        t = self.table.dropna(subset=["segment_id"])
+        g = t.groupby("segment_id")
+        df = segs[["street", "segment", "start_m", "end_m", "length_m"]].copy()
+        df["n_images"] = g.size().reindex(df.index).fillna(0).astype(int)
+        df["first_image"] = g["filename"].first().reindex(df.index)
+        if self.has_damage:
+            df = df.join(self._damage_stats(g, df["n_images"]))
+        else:
+            df["etat"] = df["n_images"].map(lambda n: "non couvert" if n == 0 else "")
+        df["path"] = segs["path"]
+        df = df.reset_index()
+        if self.has_damage:
+            df = df.sort_values(["score", "n_images"], ascending=[True, False], na_position="last", kind="stable")
+        return df.reset_index(drop=True)
+
     def by_street(self) -> pd.DataFrame:
         """Synthèse par rue : nombre d'images, première/dernière image, et dégradations si détectées."""
         t = self.table.dropna(subset=["street"])
@@ -73,12 +127,10 @@ class MatchResult:
         })
         sort = ["n_images"]
         if self.has_damage:
-            df["n_images_degradees"] = g["n_degradations"].apply(lambda s: int((s > 0).sum()))
-            df["part_degradee_pct"] = (100 * df["n_images_degradees"] / df["n_images"]).round(0).astype(int)
-            for c in DAMAGE_COLUMNS:
-                df[c] = g[c].sum()
-            df["degradations"] = df.apply(_summary, axis=1)
-            sort = ["n_images_degradees", "n_images"]
+            df = df.join(self._damage_stats(g, df["n_images"]))
+            df["part_degradee_pct"] = df["part_degradee_pct"].astype(int)
+            df = df.reset_index().sort_values(["score", "n_images"], ascending=[True, False], kind="stable")
+            return df.reset_index(drop=True)
         return df.reset_index().sort_values(sort, ascending=False, kind="stable").reset_index(drop=True)
 
     def streets_for_map(self) -> list[dict]:

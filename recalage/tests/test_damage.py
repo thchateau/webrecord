@@ -14,7 +14,9 @@ from wrmatch import export  # noqa: E402
 from wrmatch.damage import DEFAULT_MODEL, DETECTION_COLUMNS, DamageDetector, _nms, draw_boxes  # noqa: E402
 from wrmatch.matching import MatchParams  # noqa: E402
 from wrmatch.osm import StreetNetwork  # noqa: E402
+from wrmatch.osm import Way  # noqa: E402
 from wrmatch.pipeline import MatchResult  # noqa: E402
+from wrmatch.segments import condition_of  # noqa: E402
 
 
 @pytest.fixture
@@ -63,7 +65,7 @@ def test_by_street_damage_summary(result, boxes):
 def test_exports_include_damage(result, boxes):
     r = result.with_damage(boxes, conf=0.25)
     xl = pd.read_excel(io.BytesIO(export.to_excel(r)), sheet_name=None)
-    assert set(xl) == {"images", "par rue", "degradations"}
+    assert set(xl) == {"images", "par rue", "degradations"}   # pas de segments demandés
     assert len(pd.read_csv(io.BytesIO(export.detections_to_csv(r)))) == 4
     assert "nid_de_poule" in pd.read_csv(io.BytesIO(export.to_csv(r))).columns
 
@@ -93,3 +95,63 @@ def test_real_model_runs_on_landscape_image():
     assert size == (1920, 1080) and out.shape[1] == 6
     if len(out):
         assert (out[:, [0, 2]] <= 1920).all() and (out[:, [1, 3]] <= 1080).all()
+
+
+M_LAT, M_LON = 1 / 111_320, 1 / (111_320 * 0.6977)
+
+
+def _p(east_m, north_m=0.0):
+    return (3.0819 + east_m * M_LON, 45.7772 + north_m * M_LAT)
+
+
+@pytest.fixture
+def street_result():
+    """Rue A de 450 m en deux tronçons OSM, rue B de 300 m ; 20 images tous les 20 m sur A."""
+    from wrmatch.matching import match_points
+    net = StreetNetwork([Way(1, [_p(-300), _p(0)], "residential", name="Rue A"),
+                         Way(4, [_p(0), _p(150)], "residential", name="Rue A"),
+                         Way(2, [_p(0, -150), _p(0, 150)], "residential", name="Rue B")])
+    pts = [_p(-290 + 20 * i, 3) for i in range(20)]
+    df = pd.DataFrame({"filename": [f"a{i:02d}.jpg" for i in range(20)], "lat": [q[1] for q in pts],
+                       "lon": [q[0] for q in pts], "heading_deg": 90.0, "speed_mps": 10.0, "time": pd.NaT})
+    return MatchResult(match_points(df, net, MatchParams()), net, MatchParams())
+
+
+def test_segments_cut_and_assign(street_result):
+    r = street_result.with_segments(100)
+    segs = r.by_segment()
+    # Les deux tronçons de la rue A sont raccordés (450 m) puis coupés en 5 × 90 m ; rue B non parcourue.
+    assert len(segs) == 5 and set(segs["street"]) == {"Rue A"}
+    assert segs["length_m"].round(0).eq(90).all()
+    assert segs["n_images"].sum() == 20 and segs["n_images"].min() > 0
+    first = r.table.set_index("filename")
+    assert first.loc["a00.jpg", "segment"].startswith("Rue A 0–90")
+    assert first.loc["a19.jpg", "segment_id"] == segs["segment_id"].max()
+
+
+def test_segment_score_weights(street_result):
+    boxes = pd.DataFrame([
+        ("a00.jpg", "D40", "nid de poule", 0.9, 0, 0, 1, 1, 10, 10),
+        ("a01.jpg", "D00", "fissure longitudinale", 0.9, 0, 0, 1, 1, 10, 10),
+    ], columns=DETECTION_COLUMNS)
+    r = street_result.with_damage(boxes).with_segments(100)
+    seg = r.by_segment().iloc[0]                    # le plus dégradé en premier
+    assert seg["n_images"] == 4                      # a00…a03 dans le premier segment
+    assert seg["indice"] == pytest.approx((3 * 1 + 1 * 1) / 4)
+    assert seg["score"] == 50 and seg["etat"] == "moyen"
+    assert r.by_segment()["score"].iloc[1:].eq(100).all()
+    # Poids du nid de poule à 0 : seul compte la fissure.
+    r0 = street_result.with_damage(boxes).with_segments(100, weights={"D40": 0})
+    assert r0.by_segment().iloc[0]["indice"] == pytest.approx(0.25)
+    # Rue : 4 de poids / 20 images.
+    assert r.by_street().set_index("street").loc["Rue A", "indice"] == pytest.approx(0.2)
+    assert condition_of(None).label == "non couvert" and condition_of(24).label == "tres degrade"
+
+
+def test_segment_exports(street_result):
+    r = street_result.with_damage(pd.DataFrame(columns=DETECTION_COLUMNS)).with_segments(100)
+    xl = pd.read_excel(io.BytesIO(export.to_excel(r)), sheet_name=None)
+    assert "par segment" in xl and len(xl["par segment"]) == 5
+    gj = __import__("json").loads(export.segments_to_geojson(r))
+    assert len(gj["features"]) == 5 and gj["features"][0]["geometry"]["type"] == "LineString"
+    assert len(pd.read_csv(io.BytesIO(export.segments_to_csv(r)))) == 5

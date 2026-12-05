@@ -73,6 +73,50 @@ En ligne de commande : `--damage` (et `--conf 0.3` pour changer le seuil).
 
 Pour un autre modèle : `--damage chemin/modele.onnx` (sortie d'`export_onnx.py`).
 
+## Segments de rue et score d'état
+
+Chaque rue parcourue est découpée en segments d'environ 100 m (réglage
+« Longueur d'un segment ») : les tronçons OSM d'une même rue sont raccordés,
+puis chaque ligne continue est coupée en parts égales (230 m → 2 × 115 m).
+Chaque image est rattachée au segment qui contient son point recalé.
+
+Pour chaque segment (et chaque rue) :
+
+```
+indice = Σ poids × nombre de boîtes / nombre d'images
+score  = 100 / (1 + indice)
+```
+
+| Dégradation | Poids par défaut | Pourquoi |
+|---|---|---|
+| fissure longitudinale | 1 | premier stade, sans danger immédiat |
+| fissure transversale | 1 | idem |
+| faïençage | 2 | fatigue de la structure, évolue en nid de poule |
+| nid de poule | 3 | danger pour l'usager, réparation urgente |
+
+Les poids se règlent dans la barre latérale (« Poids des dégradations »).
+Diviser par le nombre d'images rend comparables des segments plus ou moins
+photographiés. Score 100 : aucune dégradation ; 50 : en moyenne une
+dégradation de poids 1 par image.
+
+| État | Score | Indice |
+|---|---|---|
+| bon (vert) | ≥ 80 | ≤ 0,25 |
+| moyen (jaune) | 50 – 80 | ≤ 1 |
+| degrade (orange) | 25 – 50 | ≤ 3 |
+| tres degrade (rouge) | < 25 | > 3 |
+| non couvert (gris) | – | aucune image sur le segment |
+
+Sur la carte, les segments sont colorés par état ; un clic sur un segment
+filtre le tableau des images. Tableau « Synthèse par segment » trié du plus
+dégradé au meilleur, onglet « par segment » dans l'Excel, export GeoJSON des
+segments (lignes, pour QGIS). En ligne de commande :
+
+```bash
+.venv/bin/python -m wrmatch export.zip -o rues.csv --damage --segment 100 --weights D00=1,D10=1,D20=2,D40=3
+# → rues.csv, rues_segments.csv, rues_degradations.csv
+```
+
 Le modèle a été entraîné sur des photos de route japonaises, indiennes,
 tchèques, américaines et chinoises ; sa précision sur des routes françaises
 n'a pas été mesurée.
@@ -124,6 +168,7 @@ wrmatch/            ← logique, sans dépendance à l'interface
   export.py         CSV, Excel, GeoJSON
   __main__.py       CLI
   damage.py         détection des dégradations (ONNX Runtime) et dessin des boîtes
+  segments.py       découpage des rues en segments, indice pondéré et score
 apps/
   streamlit_app.py  interface Streamlit (affichage uniquement)
 models/             modèle ONNX des dégradations

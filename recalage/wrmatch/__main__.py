@@ -24,6 +24,10 @@ def main(argv=None) -> int:
     ap.add_argument("--damage", nargs="?", const="default", metavar="MODELE.onnx",
                     help="détecter les dégradations de chaussée (modèle ONNX ; défaut : models/road_damage_yolo26s.onnx)")
     ap.add_argument("--conf", type=float, default=0.25, help="seuil de confiance des dégradations")
+    ap.add_argument("--segment", type=float, default=100, metavar="M",
+                    help="longueur des segments de rue (m) pour la synthèse et le score par segment")
+    ap.add_argument("--weights", metavar="D00=1,D10=1,D20=2,D40=3",
+                    help="poids des dégradations dans le score (défaut : wrmatch.segments.DEFAULT_WEIGHTS)")
     a = ap.parse_args(argv)
 
     ds = merge([load_path(i) for i in a.input])
@@ -41,6 +45,8 @@ def main(argv=None) -> int:
                                progress=lambda i, n: print(f"\rdégradations {i}/{n}", end="", file=sys.stderr))
         print(file=sys.stderr)
         res = res.with_damage(boxes, conf=a.conf)
+    weights = {k.strip(): float(v) for k, v in (kv.split("=") for kv in a.weights.split(","))} if a.weights else None
+    res = res.with_segments(a.segment, weights)
     for k, v in res.stats().items():
         print(f"  {k} : {v}", file=sys.stderr)
 
@@ -48,6 +54,14 @@ def main(argv=None) -> int:
     data = {".xlsx": export.to_excel, ".geojson": export.to_geojson}.get(out.suffix.lower(), export.to_csv)(res)
     out.write_bytes(data)
     print(f"→ {out}", file=sys.stderr)
+    if out.suffix.lower() == ".csv":
+        seg_out = out.with_name(out.stem + "_segments.csv")
+        seg_out.write_bytes(export.segments_to_csv(res))
+        print(f"→ {seg_out} (une ligne par segment de ~{a.segment:g} m)", file=sys.stderr)
+    elif out.suffix.lower() == ".geojson":
+        seg_out = out.with_name(out.stem + "_segments.geojson")
+        seg_out.write_bytes(export.segments_to_geojson(res))
+        print(f"→ {seg_out}", file=sys.stderr)
     if res.has_damage and out.suffix.lower() == ".csv":
         boxes_out = out.with_name(out.stem + "_degradations.csv")
         boxes_out.write_bytes(export.detections_to_csv(res))
