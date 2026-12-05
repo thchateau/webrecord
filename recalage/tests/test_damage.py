@@ -155,3 +155,16 @@ def test_segment_exports(street_result):
     gj = __import__("json").loads(export.segments_to_geojson(r))
     assert len(gj["features"]) == 5 and gj["features"][0]["geometry"]["type"] == "LineString"
     assert len(pd.read_csv(io.BytesIO(export.segments_to_csv(r)))) == 5
+
+
+def test_segment_reliability(street_result):
+    boxes = pd.DataFrame([("a19.jpg", "D40", "nid de poule", 0.9, 0, 0, 1, 1, 10, 10)], columns=DETECTION_COLUMNS)
+    r = street_result.with_damage(boxes).with_segments(100)      # dernier segment : a18, a19 → 2 images
+    segs = r.by_segment()
+    last = segs.set_index("segment")["fiable"]
+    assert segs["fiable"].sum() == 4 and not segs.iloc[-1]["fiable"]
+    # Le segment peu fiable (score 40 sur 2 images) est classé après les fiables, malgré son mauvais score.
+    assert segs.iloc[-1]["score"] == 40 and segs.iloc[:-1]["fiable"].all()
+    assert r.with_segments(100, min_images=1).by_segment()["fiable"].all()
+    assert r.with_segments(100, min_images=1).by_segment().iloc[0]["score"] == 40
+    assert len(last) == 5

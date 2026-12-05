@@ -107,13 +107,18 @@ dégradation de poids 1 par image.
 | tres degrade (rouge) | < 25 | > 3 |
 | non couvert (gris) | – | aucune image sur le segment |
 
+Un score calculé sur une ou deux images est très incertain : en dessous de
+3 images (réglage « Images min. pour un score fiable », `--min-images`), le
+segment est marqué **peu fiable** (colonne `fiable`), dessiné pâle et fin sur
+la carte, et classé après les segments fiables dans la synthèse.
+
 Sur la carte, les segments sont colorés par état ; un clic sur un segment
 filtre le tableau des images. Tableau « Synthèse par segment » trié du plus
 dégradé au meilleur, onglet « par segment » dans l'Excel, export GeoJSON des
 segments (lignes, pour QGIS). En ligne de commande :
 
 ```bash
-.venv/bin/python -m wrmatch export.zip -o rues.csv --damage --segment 100 --weights D00=1,D10=1,D20=2,D40=3
+.venv/bin/python -m wrmatch export.zip -o rues.csv --damage --segment 100 --min-images 3 --weights D00=1,D10=1,D20=2,D40=3
 # → rues.csv, rues_segments.csv, rues_degradations.csv
 ```
 

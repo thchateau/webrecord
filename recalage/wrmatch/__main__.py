@@ -26,6 +26,8 @@ def main(argv=None) -> int:
     ap.add_argument("--conf", type=float, default=0.25, help="seuil de confiance des dégradations")
     ap.add_argument("--segment", type=float, default=100, metavar="M",
                     help="longueur des segments de rue (m) pour la synthèse et le score par segment")
+    ap.add_argument("--min-images", type=int, default=3, metavar="N",
+                    help="nombre d'images en dessous duquel un segment est marqué peu fiable")
     ap.add_argument("--weights", metavar="D00=1,D10=1,D20=2,D40=3",
                     help="poids des dégradations dans le score (défaut : wrmatch.segments.DEFAULT_WEIGHTS)")
     a = ap.parse_args(argv)
@@ -46,7 +48,7 @@ def main(argv=None) -> int:
         print(file=sys.stderr)
         res = res.with_damage(boxes, conf=a.conf)
     weights = {k.strip(): float(v) for k, v in (kv.split("=") for kv in a.weights.split(","))} if a.weights else None
-    res = res.with_segments(a.segment, weights)
+    res = res.with_segments(a.segment, weights, a.min_images)
     for k, v in res.stats().items():
         print(f"  {k} : {v}", file=sys.stderr)
 

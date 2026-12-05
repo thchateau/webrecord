@@ -76,6 +76,8 @@ with st.sidebar:
     seg_len = st.slider("Longueur d'un segment (m)", 50, 300, 100, 25,
                         help="Chaque rue parcourue est coupée en parts égales d'environ cette longueur.")
     show_segments = st.toggle("Segments colorés par état sur la carte", value=True, disabled=not damage_on)
+    min_images = st.slider("Images min. pour un score fiable", 1, 10, 3, 1,
+                           help="En dessous, le segment est dessiné pâle et fin, et classé « peu fiable ».")
     with st.expander("Poids des dégradations (score)"):
         st.caption("score = 100 / (1 + Σ poids × nombre de boîtes / nombre d'images)")
         weights = {code: st.number_input(c.label.capitalize(), 0.0, 10.0, DEFAULT_WEIGHTS[code], 0.5, key=f"w_{code}",
@@ -166,7 +168,7 @@ if damage_on and ds.has_images:
     res = res.with_damage(cache[src_id], conf=conf)
 elif damage_on:
     st.warning("Les images ne sont pas dans les données chargées : détection des dégradations impossible.")
-res = res.with_segments(seg_len, weights)
+res = res.with_segments(seg_len, weights, min_images)
 segs = res.by_segment()
 t = res.table
 
@@ -207,18 +209,24 @@ seg_records = []
 if seg_layer:
     for r in segs.to_dict("records"):
         cond = condition_of(r["score"]) if r["n_images"] else NOT_COVERED
+        weak = 0 < r["n_images"] and not r["fiable"]
         seg_records.append({
             "path": r["path"], "segment_id": r["segment_id"], "filename": r["segment"],
-            "street_txt": f"score {r['score']:.0f} – {cond.label}" if r["n_images"] else cond.label,
+            "street_txt": (f"score {r['score']:.0f} – {cond.label}" + (" (peu fiable)" if weak else ""))
+            if r["n_images"] else cond.label,
             "dist_txt": f"· {r['n_images']} image(s)",
-            "dmg_txt": r["degradations"] or "aucune degradation", "color": [*cond.color, 230],
+            "dmg_txt": r["degradations"] or "aucune degradation",
+            # Peu fiable : même couleur, mais pâle et fin.
+            "color": [*cond.color, 90 if weak else 230], "weak": weak,
         })
 
 layers = [
     pdk.Layer("PathLayer", streets, id="streets", get_path="path", get_color=[90, 90, 90, 110],
               width_min_pixels=2, get_width=3, pickable=True),
-    *([pdk.Layer("PathLayer", seg_records, id="segments", get_path="path", get_color="color",
-                 width_min_pixels=7, get_width=8, cap_rounded=False, pickable=True)] if seg_layer else []),
+    # Deux couches : largeur fixe en pixels (fins pour les segments peu fiables).
+    *([pdk.Layer("PathLayer", [r for r in seg_records if r["weak"] == weak], id=lid, get_path="path",
+                 get_color="color", get_width=1, width_min_pixels=px, width_max_pixels=px, pickable=True)
+       for lid, weak, px in (("segments", False, 7), ("segments_weak", True, 3))] if seg_layer else []),
     # Avec les segments, on masque positions GPS et traits de recalage pour la lisibilité.
     *([] if seg_layer else [
         pdk.Layer("LineLayer", links, id="links", get_source_position=["lon", "lat"],
@@ -246,7 +254,8 @@ with left:
         st.caption(f"Segments de ~{seg_len} m colorés par score : " + " · ".join(
             f"<span style='color:rgb{c.color}'>▬</span> {c.label} (≥ {c.min_score})" if c.min_score > 0
             else f"<span style='color:rgb{c.color}'>▬</span> {c.label}" for c in [*CONDITIONS, NOT_COVERED])
-            + ". Points blancs : images. Cliquer un segment filtre le tableau des images.", unsafe_allow_html=True)
+            + f". Trait pâle et fin : moins de {min_images} images (peu fiable). Points blancs : images. "
+            "Cliquer un segment filtre le tableau des images.", unsafe_allow_html=True)
     elif by_damage:
         legend = " · ".join(f"<span style='color:rgb{c.color}'>●</span> {c.label}" for c in CLASSES.values())
         st.caption("Position recalée colorée par dégradation principale (gros point) : " + legend
@@ -264,7 +273,7 @@ for layer_id in ("snapped", "gps"):
     if objs.get(layer_id):
         selected = objs[layer_id][0].get("filename")
         break
-sel_segment = objs["segments"][0].get("segment_id") if objs.get("segments") else None
+sel_segment = next((objs[k][0].get("segment_id") for k in ("segments", "segments_weak") if objs.get(k)), None)
 
 with left:
     st.subheader("Images et rues")
@@ -303,8 +312,61 @@ def segment_text(seg_id) -> str:
         return ""
     r = segs.set_index("segment_id").loc[int(seg_id)]
     if "score" in r and pd.notna(r["score"]):
-        return f"{r['segment']} — score {r['score']:.0f} ({r['etat']}, {r['n_images']} images)"
+        weak = "" if r["fiable"] else ", peu fiable"
+        return f"{r['segment']} — score {r['score']:.0f} ({r['etat']}, {r['n_images']} images{weak})"
     return str(r["segment"])
+
+
+def show_image(fn: str) -> None:
+    """Image (avec boîtes si demandé), dégradations et position. Panneau et zoom."""
+    row = t[t["filename"] == fn].iloc[0]
+    img = ds.image_bytes(fn)
+    boxes = res.detections[res.detections["filename"] == fn] if res.has_damage else None
+    if img:
+        if boxes is not None and show_boxes and len(boxes):
+            st.image(draw_boxes(img, boxes), caption=fn, width="stretch")
+        else:
+            st.image(img, caption=fn, width="stretch")
+    else:
+        st.caption(f"{fn} (image non disponible dans les données chargées)")
+    if boxes is not None:
+        if len(boxes):
+            st.markdown("**Dégradations :** " + " · ".join(
+                f"<span style='color:rgb{CLASSES[b.code].color}'>■</span> {b.label} ({b.score:.2f})"
+                for b in boxes.sort_values("score", ascending=False).itertuples()), unsafe_allow_html=True)
+        else:
+            st.markdown(f"**Dégradations :** aucune au seuil {res.damage_conf:.2f}")
+    st.markdown(
+        f"**Rue :** {row['street'] if pd.notna(row['street']) else '—'}  \n"
+        + (f"**Segment :** {seg_txt}  \n" if (seg_txt := segment_text(row.get("segment_id"))) else "")
+        + f"**Statut :** {row['match_status']}"
+        + (f" (autre possibilité : {row['alt_street']})" if pd.notna(row.get('alt_street')) else "") + "  \n"
+        f"**GPS :** {row['lat']:.6f}, {row['lon']:.6f}  \n"
+        + (f"**Recalé :** {row['snap_lat']:.6f}, {row['snap_lon']:.6f} ({row['snap_dist_m']:.1f} m)  \n"
+           if pd.notna(row['snap_lat']) else "")
+        + (f"**Cap :** {row['heading_deg']:.0f}°" if pd.notna(row.get('heading_deg')) else "")
+    )
+
+
+def _zoom_step(delta: int) -> None:
+    st.session_state["zoom_idx"] += delta
+
+
+@st.dialog("Image", width="large")
+def zoom_dialog(files: list[str]) -> None:
+    """Grande image avec image précédente / suivante dans la liste affichée (flèches ← → du clavier)."""
+    # L'image tient dans la fenêtre (sinon il faut faire défiler pour voir le bas et les infos).
+    st.markdown("<style>[role=dialog] [data-testid=stImage] img{max-height:68vh;width:auto!important;"
+                "max-width:100%;margin:auto;display:block;object-fit:contain}</style>", unsafe_allow_html=True)
+    i = min(max(st.session_state.get("zoom_idx", 0), 0), len(files) - 1)
+    st.session_state["zoom_idx"] = i
+    c1, c2, c3 = st.columns([1, 2, 1], vertical_alignment="center")
+    c1.button("◀ Précédente", on_click=_zoom_step, args=(-1,), disabled=i == 0,
+              shortcut="Left", width="stretch")
+    c2.markdown(f"<div style='text-align:center'>{i + 1} / {len(files)}</div>", unsafe_allow_html=True)
+    c3.button("Suivante ▶", on_click=_zoom_step, args=(1,), disabled=i == len(files) - 1,
+              shortcut="Right", width="stretch")
+    show_image(files[i])
 
 
 with right, st.container(key="image_panel"):
@@ -312,33 +374,14 @@ with right, st.container(key="image_panel"):
     if selected is None:
         st.info("Cliquez sur un point de la carte ou une ligne du tableau.")
     else:
-        row = t[t["filename"] == selected].iloc[0]
-        img = ds.image_bytes(selected)
-        boxes = res.detections[res.detections["filename"] == selected] if res.has_damage else None
-        if img:
-            if boxes is not None and show_boxes and len(boxes):
-                st.image(draw_boxes(img, boxes), caption=selected, width="stretch")
-            else:
-                st.image(img, caption=selected, width="stretch")
-        else:
-            st.caption(f"{selected} (image non disponible dans les données chargées)")
-        if boxes is not None:
-            if len(boxes):
-                st.markdown("**Dégradations :** " + " · ".join(
-                    f"<span style='color:rgb{CLASSES[b.code].color}'>■</span> {b.label} ({b.score:.2f})"
-                    for b in boxes.sort_values("score", ascending=False).itertuples()), unsafe_allow_html=True)
-            else:
-                st.markdown(f"**Dégradations :** aucune au seuil {res.damage_conf:.2f}")
-        st.markdown(
-            f"**Rue :** {row['street'] if pd.notna(row['street']) else '—'}  \n"
-            + (f"**Segment :** {seg_txt}  \n" if (seg_txt := segment_text(row.get("segment_id"))) else "")
-            + f"**Statut :** {row['match_status']}"
-            + (f" (autre possibilité : {row['alt_street']})" if pd.notna(row.get('alt_street')) else "") + "  \n"
-            f"**GPS :** {row['lat']:.6f}, {row['lon']:.6f}  \n"
-            + (f"**Recalé :** {row['snap_lat']:.6f}, {row['snap_lon']:.6f} ({row['snap_dist_m']:.1f} m)  \n"
-               if pd.notna(row['snap_lat']) else "")
-            + (f"**Cap :** {row['heading_deg']:.0f}°" if pd.notna(row.get('heading_deg')) else "")
-        )
+        # Liste parcourue en zoom : le tableau tel qu'affiché (filtre et segment compris).
+        files = tv["filename"].tolist()
+        if selected not in files:
+            files = t["filename"].tolist()
+        if st.button("🔍 Agrandir (◀ ▶ pour parcourir la liste)", width="stretch"):
+            st.session_state["zoom_idx"] = files.index(selected)
+            zoom_dialog(files)
+        show_image(selected)
 
 SCORE_CFG = {
     "score": st.column_config.ProgressColumn("Score", format="%d", min_value=0, max_value=100,
@@ -374,10 +417,12 @@ seg_cfg = {"segment": "Segment", "n_images": "Images", "first_image": "Première
 if res.has_damage:
     w_txt = ", ".join(f"{CLASSES[k].label} {v:g}" for k, v in res.weights.items())
     st.caption(f"Score = 100 / (1 + indice), indice = somme pondérée des dégradations par image ({w_txt}). "
-               "Segments triés du plus dégradé au meilleur ; « non couvert » : aucune image sur ce segment.")
-    seg_cols = ["segment", "score", "etat", "indice", "n_images", "n_images_degradees", *DAMAGE_COLUMNS,
+               f"Segments fiables (au moins {min_images} images) du plus dégradé au meilleur, puis peu fiables ; "
+               "« non couvert » : aucune image sur ce segment.")
+    seg_cols = ["segment", "score", "etat", "fiable", "indice", "n_images", "n_images_degradees", *DAMAGE_COLUMNS,
                 "length_m", "first_image"]
     seg_cfg |= {**SCORE_CFG, "n_images_degradees": "Images dégradées",
+                "fiable": st.column_config.CheckboxColumn("Fiable", help=f"Au moins {min_images} images"),
                 **{c.column: st.column_config.NumberColumn(c.label.capitalize()) for c in CLASSES.values()}}
 st.dataframe(segs[seg_cols].assign(etat=segs["etat"].fillna("non couvert")) if "etat" in seg_cols else segs[seg_cols],
              hide_index=True, width="stretch", column_config=seg_cfg, height=320)

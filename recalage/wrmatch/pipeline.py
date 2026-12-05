@@ -31,6 +31,7 @@ class MatchResult:
     damage_conf: float | None = None
     segments: pd.DataFrame | None = None     # géométrie des segments (with_segments)
     segment_length_m: float | None = None
+    min_images: int = 3                      # en dessous : segment « peu fiable »
     weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))  # poids par code (D00…)
 
     @property
@@ -62,11 +63,14 @@ class MatchResult:
             cols.insert(pos, c)
         return replace(self, table=t[cols], detections=det.reset_index(drop=True), damage_conf=conf)
 
-    def with_segments(self, length_m: float = 100.0, weights: dict[str, float] | None = None) -> "MatchResult":
+    def with_segments(self, length_m: float = 100.0, weights: dict[str, float] | None = None,
+                      min_images: int | None = None) -> "MatchResult":
         """Découpe les rues parcourues en segments d'environ `length_m` (voir wrmatch.segments).
 
         Ajoute au tableau `segment_id` et `segment` (libellé). `weights` : poids par
         code de dégradation pour le score (défaut : segments.DEFAULT_WEIGHTS).
+        `min_images` : nombre d'images en dessous duquel le score d'un segment est
+        marqué peu fiable (colonne `fiable` de by_segment ; défaut 3).
         """
         segs, ids = build_segments(self.table, self.network, self.params.highway_classes, length_m)
         t = self.table.drop(columns=[c for c in ("segment_id", "segment") if c in self.table.columns])
@@ -74,7 +78,8 @@ class MatchResult:
         t.insert(pos, "segment_id", ids)
         t.insert(pos + 1, "segment", ids.map(segs.set_index("segment_id")["segment"]) if len(segs) else None)
         return replace(self, table=t, segments=segs, segment_length_m=length_m,
-                       weights={**DEFAULT_WEIGHTS, **(weights or self.weights)})
+                       weights={**DEFAULT_WEIGHTS, **(weights or self.weights)},
+                       min_images=self.min_images if min_images is None else int(min_images))
 
     def _damage_stats(self, g, n_images: pd.Series) -> pd.DataFrame:
         """Colonnes de dégradations et score pour un groupby du tableau (par rue ou par segment)."""
@@ -90,9 +95,11 @@ class MatchResult:
         return df
 
     def by_segment(self) -> pd.DataFrame:
-        """Une ligne par segment : images, dégradations, indice pondéré, score 0–100 et état.
+        """Une ligne par segment : images, fiabilité, dégradations, indice pondéré, score 0–100 et état.
 
-        Trié du plus dégradé au meilleur (segments non couverts à la fin).
+        `fiable` : au moins `min_images` images (un score sur 1 ou 2 images est très
+        incertain). Trié : segments fiables du plus dégradé au meilleur, puis peu
+        fiables, puis non couverts.
         """
         if self.segments is None:
             raise ValueError("appeler d'abord with_segments()")
@@ -101,6 +108,7 @@ class MatchResult:
         g = t.groupby("segment_id")
         df = segs[["street", "segment", "start_m", "end_m", "length_m"]].copy()
         df["n_images"] = g.size().reindex(df.index).fillna(0).astype(int)
+        df["fiable"] = df["n_images"] >= max(1, self.min_images)
         df["first_image"] = g["filename"].first().reindex(df.index)
         if self.has_damage:
             df = df.join(self._damage_stats(g, df["n_images"]))
@@ -109,7 +117,9 @@ class MatchResult:
         df["path"] = segs["path"]
         df = df.reset_index()
         if self.has_damage:
-            df = df.sort_values(["score", "n_images"], ascending=[True, False], na_position="last", kind="stable")
+            df = df.sort_values(["fiable", "score", "n_images"], ascending=[False, True, False],
+                                na_position="last", kind="stable")
+            df = pd.concat([df[df["n_images"] > 0], df[df["n_images"] == 0]])   # non couverts à la fin
         return df.reset_index(drop=True)
 
     def by_street(self) -> pd.DataFrame:
