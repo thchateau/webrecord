@@ -1,4 +1,4 @@
-"""Convertit le dataset CVAT↔HF « road-surface-inspection » (Logiroad) en YOLO détection.
+"""Convertit le dataset CVAT↔HF « road-surface-inspection » en YOLO détection.
 
 Le dataset (contrat cvat-hf-v2) contient des masques de segmentation (COCO RLE
 compressé) ; chaque masque devient la boîte qui l'englobe, calculée directement
@@ -28,11 +28,11 @@ dégradations n'ont pas été dessinées.
 
 Découpage train / validation / test : celui du dataset.
 
-    python prepare_logiroad.py --src ".../road-surface-inspection-dataset"
-    python prepare_logiroad.py --src ... --limit 200      # essai rapide
+    python prepare_extend.py --src ".../road-surface-inspection-dataset"
+    python prepare_extend.py --src ... --limit 200      # essai rapide
 
-Sortie : data/logiroad_yolo/{images,labels}/{train,val,test}/ (JPEG d'origine,
-non recompressés) et data/logiroad_yolo/logiroad.yaml pour Ultralytics.
+Sortie : data/extend_yolo/{images,labels}/{train,val,test}/ (JPEG d'origine,
+non recompressés) et data/extend_yolo/extend.yaml pour Ultralytics.
 """
 from __future__ import annotations
 
@@ -167,7 +167,7 @@ def process_shard(src: str, out: str, shard: str, frames: list[tuple[int, str, s
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", type=Path, required=True, help="dossier road-surface-inspection-dataset")
-    ap.add_argument("--out", type=Path, default=HERE / "data" / "logiroad_yolo")
+    ap.add_argument("--out", type=Path, default=HERE / "data" / "extend_yolo")
     ap.add_argument("--limit", type=int, help="essai : nombre max d'images par split")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
@@ -215,9 +215,9 @@ def main() -> None:
                 print(f"  {i}/{len(futs)} shards, {sum(v for k, v in total.items() if k.startswith('images:'))} images",
                       flush=True)
 
-    yaml = a.out / "logiroad.yaml"
+    yaml = a.out / "extend.yaml"
     yaml.write_text(
-        "# Logiroad road-surface-inspection (CVAT projet 152), masques → boîtes englobantes\n"
+        "# road-surface-inspection (CVAT projet 152), masques → boîtes englobantes\n"
         f"path: {a.out.resolve()}\ntrain: images/train\nval: images/val\ntest: images/test\n"
         "names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(NAMES))
     )

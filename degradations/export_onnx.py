@@ -2,8 +2,8 @@
 
     python export_onnx.py runs/rdd/yolo26s/weights/best.pt
     python export_onnx.py best.pt --check-images data/rdd_yolo/images/val --n 20
-    python export_onnx.py runs/logiroad/yolo26s/weights/best.pt --check-images data/logiroad_yolo/images/val \
-        --title "Logiroad – 8 classes (YOLO26s)" --install logiroad_yolo26s
+    python export_onnx.py runs/extend_model/yolo26s/weights/best.pt --check-images data/extend_yolo/images/val \
+        --title "extend_model – 8 classes (YOLO26s)" --install extend_model
 
 Produit, à côté du .pt :
   best.onnx       entrée « images » [1,3,H,W] float32 RGB 0–1, letterbox centré (gris 114)
@@ -150,6 +150,13 @@ def export_onnx(pt: Path, imgsz: int = 640, opset: int | None = None,
     opts = {"nms": False} if e2e else {}
     onnx_path = Path(model.export(format="onnx", imgsz=imgsz, simplify=True, dynamic=False, device="cpu",
                                   **opts, **kw))
+    if title:                       # la description d'Ultralytics cite le yaml d'entraînement : la remplacer
+        import onnx
+        m = onnx.load(str(onnx_path))
+        for p in m.metadata_props:
+            if p.key == "description":
+                p.value = title
+        onnx.save(m, str(onnx_path))
     det = OnnxDetector(onnx_path)
     out = det.sess.get_outputs()[0]
     info = {

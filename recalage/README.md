@@ -81,7 +81,7 @@ le `.json` voisin écrit par `degradations/export_onnx.py` :
 | Modèle | Données | Classes (poids par défaut) |
 |---|---|---|
 | `road_damage_yolo26s` (défaut) | RDD2022, routes étrangères | fissure longitudinale 1, fissure transversale 1, faïençage 2, nid de poule 3 |
-| `logiroad_yolo26s` | Logiroad, routes françaises | fissure 1, réparation 0,5, faïençage 2, arrachement 1,5, pontage 0,5, glaçage / ressuage 1, dégradation de rive 1,5, nid de poule 3 |
+| `extend_model` | road-surface-inspection, routes françaises | fissure 1, réparation 0,5, faïençage 2, arrachement 1,5, pontage 0,5, glaçage / ressuage 1, dégradation de rive 1,5, nid de poule 3 |
 
 Les colonnes du tableau, la légende et les poids du score suivent les classes
 du modèle choisi. Une classe inconnue reçoit le poids 1 et une couleur
@@ -92,7 +92,7 @@ En ligne de commande :
 
 ```bash
 .venv/bin/python -m wrmatch --list-models
-.venv/bin/python -m wrmatch export.zip -o rues.xlsx --damage logiroad_yolo26s --weights reparation=0,pontage=0
+.venv/bin/python -m wrmatch export.zip -o rues.xlsx --damage extend_model --weights reparation=0,pontage=0
 .venv/bin/python -m wrmatch export.zip -o rues.xlsx --damage chemin/modele.onnx
 ```
 
@@ -115,9 +115,9 @@ score  = 100 / (1 + indice)
 | fissure (longitudinale, transversale) | 1 | premier stade, sans danger immédiat |
 | faïençage | 2 | fatigue de la structure, évolue en nid de poule |
 | nid de poule | 3 | danger pour l'usager, réparation urgente |
-| arrachement, dégradation de rive | 1,5 | perte de matériau (modèle Logiroad) |
-| glaçage / ressuage | 1 | perte d'adhérence (modèle Logiroad) |
-| réparation, pontage | 0,5 | chaussée déjà traitée (modèle Logiroad) |
+| arrachement, dégradation de rive | 1,5 | perte de matériau (extend_model) |
+| glaçage / ressuage | 1 | perte d'adhérence (extend_model) |
+| réparation, pontage | 0,5 | chaussée déjà traitée (extend_model) |
 
 Les poids se règlent dans la barre latérale (« Poids des dégradations »).
 Diviser par le nombre d'images rend comparables des segments plus ou moins

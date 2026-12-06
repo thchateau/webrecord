@@ -33,7 +33,7 @@ IMG_EXT = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 SMALL, LARGE = 0.0005, 0.5          # boîte suspecte : < 0,05 % ou > 50 % de l'image
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--data", type=Path, default=HERE / "data" / "logiroad_yolo" / "logiroad.yaml")
+ap.add_argument("--data", type=Path, default=HERE / "data" / "extend_yolo" / "extend.yaml")
 args, _ = ap.parse_known_args()
 
 

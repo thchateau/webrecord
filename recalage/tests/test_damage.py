@@ -171,7 +171,7 @@ def test_segment_reliability(street_result):
 
 
 def test_other_model_classes(street_result):
-    """Modèle aux classes Logiroad : colonnes, résumé et poids suivent les classes du modèle."""
+    """Modèle aux classes extend_model : colonnes, résumé et poids suivent les classes du modèle."""
     from wrmatch.damage import KNOWN_CLASSES
     codes = ["fissure", "reparation", "faiencage", "arrachement", "pontage", "glacage_ressuage",
              "degradation_rive", "nid_de_poule"]

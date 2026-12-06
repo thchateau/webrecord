@@ -1,0 +1,35 @@
+{
+  "title": "extend_model – 8 classes (YOLO26s)",
+  "model": "extend_model.pt",
+  "onnx": "extend_model.onnx",
+  "imgsz": [
+    640,
+    640
+  ],
+  "names": {
+    "0": "fissure",
+    "1": "reparation",
+    "2": "faiencage",
+    "3": "arrachement",
+    "4": "pontage",
+    "5": "glacage_ressuage",
+    "6": "degradation_rive",
+    "7": "nid_de_poule"
+  },
+  "input": {
+    "name": "images",
+    "layout": "NCHW",
+    "color": "RGB",
+    "scale": "0-1",
+    "letterbox": "centré, remplissage 114"
+  },
+  "output": {
+    "name": "output0",
+    "shape": [
+      1,
+      12,
+      8400
+    ],
+    "format": "[1, 4+nc, N] cx cy w h puis un score par classe, NMS à faire (IoU 0,7)"
+  }
+}

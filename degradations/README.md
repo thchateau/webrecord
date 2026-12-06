@@ -120,20 +120,20 @@ for x1, y1, x2, y2, score, cls in det(Image.open("photo.jpg"), conf=0.3):
     print(det.names[int(cls)], round(score, 2))
 ```
 
-## Dataset Logiroad (road-surface-inspection)
+## Modèle extend_model (dataset road-surface-inspection)
 
-Export CVAT↔HF du projet CVAT 152 de Logiroad : routes françaises, masques de
-segmentation (COCO RLE) dans des fichiers Parquet. `prepare_logiroad.py` le
+Export CVAT↔HF du projet CVAT 152 : routes françaises, masques de
+segmentation (COCO RLE) dans des fichiers Parquet. `prepare_extend.py` le
 convertit en **YOLO détection** : chaque masque devient la boîte qui
 l'englobe. Les boîtes obtenues sont identiques au pixel près aux `bbox`
 enregistrées par CVAT.
 
 ```bash
-.venv/bin/python prepare_logiroad.py --src ".../road-surface-inspection-dataset"
-.venv/bin/python train.py --data data/logiroad_yolo/logiroad.yaml --project runs/logiroad --epochs 50
-.venv/bin/python export_onnx.py runs/logiroad/yolo26s/weights/best.pt \
-    --check-images data/logiroad_yolo/images/val \
-    --title "Logiroad – 8 classes (YOLO26s)" --install logiroad_yolo26s
+.venv/bin/python prepare_extend.py --src ".../road-surface-inspection-dataset"
+.venv/bin/python train.py --data data/extend_yolo/extend.yaml --project runs/extend_model --epochs 50
+.venv/bin/python export_onnx.py runs/extend_model/yolo26s/weights/best.pt \
+    --check-images data/extend_yolo/images/val \
+    --title "extend_model – 8 classes (YOLO26s)" --install extend_model
 ```
 
 `--install` copie le modèle dans `recalage/models/`, où l'application de
@@ -169,7 +169,7 @@ Images exclues :
   pas été dessinées.
 
 Le découpage train / val / test est celui du dataset. Les JPEG sont copiés
-sans recompression dans `data/logiroad_yolo/`.
+sans recompression dans `data/extend_yolo/`.
 
 ### Contrôler la qualité du dataset
 
@@ -178,7 +178,7 @@ détection. Il se lance avec l'environnement de `recalage` (Streamlit, ONNX
 Runtime déjà installés) :
 
 ```bash
-../recalage/.venv/bin/streamlit run view_dataset.py                                # Logiroad
+../recalage/.venv/bin/streamlit run view_dataset.py                                # extend_model
 ../recalage/.venv/bin/streamlit run view_dataset.py -- --data data/rdd_yolo/rdd.yaml
 ```
 
