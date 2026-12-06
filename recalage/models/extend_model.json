@@ -1,6 +1,6 @@
 {
   "title": "extend_model – 8 classes (YOLO26s)",
-  "model": "extend_model.pt",
+  "model": "best.pt",
   "onnx": "extend_model.onnx",
   "imgsz": [
     640,

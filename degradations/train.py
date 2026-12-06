@@ -22,6 +22,7 @@ import yaml  # noqa: E402
 from ultralytics import YOLO  # noqa: E402
 
 from export_onnx import export_onnx  # noqa: E402
+import merged_training  # noqa: E402,F401  (datasets regroupés : classes non annotées par source)
 
 HERE = Path(__file__).resolve().parent
 
@@ -80,6 +81,11 @@ def main() -> None:
     print(f"Validation : mAP50 = {metrics.box.map50:.3f} · mAP50-95 = {metrics.box.map:.3f}")
     for j, c in enumerate(metrics.box.ap_class_index):
         print(f"  {metrics.names[int(c)]}: AP50 = {metrics.box.ap50[j]:.3f}")
+    for extra in sorted(a.data.parent.glob(f"{a.data.stem}_val_*.yaml")):   # ex. merged_val_rdd.yaml
+        m = YOLO(str(best)).val(data=str(extra), imgsz=a.imgsz, device=device, plots=False)
+        print(f"{extra.stem} : mAP50 = {m.box.map50:.3f} · mAP50-95 = {m.box.map:.3f}")
+        for j, c in enumerate(m.box.ap_class_index):
+            print(f"  {m.names[int(c)]}: AP50 = {m.box.ap50[j]:.3f}")
     if not a.no_export:
         export_onnx(best, imgsz=a.imgsz, check_images=a.data.parent / "images" / "val")
 

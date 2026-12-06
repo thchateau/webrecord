@@ -197,6 +197,48 @@ Une boîte est suspecte si elle couvre moins de 0,05 % ou plus de 50 % de
 l'image. Par exemple, en validation, la moitié des 37 nids de poule sont des
 boîtes de quelques dizaines de pixels.
 
+## Regrouper extend_model et RDD2022
+
+Les deux datasets ont 3 classes communes, fusionnées. Les 5 autres ne sont
+annotées que dans extend_model :
+
+| Classe | extend_model | RDD2022 | Boîtes (train) |
+|---|---|---|---|
+| fissure | fissure | D00 + D10 | 21 710 + 22 477 |
+| faiencage | faiencage | D20 | 11 335 + 8 885 |
+| nid_de_poule | nid_de_poule | D40 | 721 + 5 348 |
+| reparation, arrachement, pontage, glacage_ressuage, degradation_rive | oui | non annotées | extend_model seul |
+
+```bash
+.venv/bin/python merge_datasets.py            # → data/merged_yolo/ (≈ 40 s)
+.venv/bin/python train.py --data data/merged_yolo/merged.yaml --project runs/merged --epochs 50
+```
+
+Les images ne sont pas copiées. Ce sont des liens physiques, sans espace
+disque en plus, préfixés par leur source (`ext__…`, `rdd__…`).
+
+`sources.json` donne les classes annotées par chaque source. Sur une image
+RDD, une réparation visible n'est pas dessinée : elle ne doit pas être
+apprise comme du fond. `merged_training.py`, importé par `train.py`, adapte
+donc Ultralytics pour les datasets qui ont un `sources.json` :
+
+- **perte de classification** : sur une image RDD, les erreurs des 5 classes
+  propres à extend_model sont ignorées (poids 0). Les boîtes restent apprises.
+  Ces 5 classes ne sont donc apprises que sur les images extend_model ;
+- **mosaïque** : les 4 images d'une mosaïque viennent de la même source.
+  Sans ce correctif, 8 mosaïques sur 10 mélangeraient les deux datasets.
+
+Validation :
+
+- `merged.yaml` valide sur les images extend_model seulement : c'est la
+  cible (routes françaises) et toutes les classes y sont annotées. Le
+  meilleur modèle est choisi sur ce score, directement comparable à celui
+  d'extend_model ;
+- à la fin, `train.py` valide aussi sur `merged_val_rdd.yaml`, qui mesure
+  les 3 classes communes sur RDD.
+
+Une époque compte environ 51 000 images, soit environ 35 min sur le Mac.
+
 ## Licences
 
 - RDD2022 : aucune licence n'est indiquée sur FigShare ; les auteurs
