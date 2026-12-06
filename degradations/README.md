@@ -171,6 +171,32 @@ Images exclues :
 Le découpage train / val / test est celui du dataset. Les JPEG sont copiés
 sans recompression dans `data/logiroad_yolo/`.
 
+### Contrôler la qualité du dataset
+
+`view_dataset.py` est un visualiseur Streamlit de n'importe quel dataset YOLO
+détection. Il se lance avec l'environnement de `recalage` (Streamlit, ONNX
+Runtime déjà installés) :
+
+```bash
+../recalage/.venv/bin/streamlit run view_dataset.py                                # Logiroad
+../recalage/.venv/bin/streamlit run view_dataset.py -- --data data/rdd_yolo/rdd.yaml
+```
+
+- **Statistiques** : images, images sans boîte, boîtes par classe, taille
+  médiane des boîtes, histogramme des tailles, boîtes par image.
+- **Galerie** : vignettes avec les boîtes.
+- **Image** : une image en grand, avec la liste de ses boîtes et un zoom sur
+  une boîte. On peut y superposer en pointillés les détections d'un modèle de
+  `../recalage/models/`, pour repérer les dégradations non annotées et les
+  annotations douteuses.
+
+Filtres : split, classes présentes, images sans boîte, nombre de boîtes,
+boîtes suspectes.
+
+Une boîte est suspecte si elle couvre moins de 0,05 % ou plus de 50 % de
+l'image. Par exemple, en validation, la moitié des 37 nids de poule sont des
+boîtes de quelques dizaines de pixels.
+
 ## Licences
 
 - RDD2022 : aucune licence n'est indiquée sur FigShare ; les auteurs

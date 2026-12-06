@@ -4,14 +4,44 @@
     {
       "name": "webrecord",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8000", "--bind", "127.0.0.1"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8000",
+        "--bind",
+        "127.0.0.1"
+      ],
       "port": 8000
     },
     {
       "name": "recalage-streamlit",
       "runtimeExecutable": "recalage/.venv/bin/streamlit",
-      "runtimeArgs": ["run", "recalage/apps/streamlit_app.py", "--server.headless", "true", "--server.port", "8501", "--browser.gatherUsageStats", "false"],
+      "runtimeArgs": [
+        "run",
+        "recalage/apps/streamlit_app.py",
+        "--server.headless",
+        "true",
+        "--server.port",
+        "8501",
+        "--browser.gatherUsageStats",
+        "false"
+      ],
       "port": 8501
+    },
+    {
+      "name": "dataset-viewer",
+      "runtimeExecutable": "recalage/.venv/bin/streamlit",
+      "runtimeArgs": [
+        "run",
+        "degradations/view_dataset.py",
+        "--server.headless",
+        "true",
+        "--server.port",
+        "8502",
+        "--browser.gatherUsageStats",
+        "false"
+      ],
+      "port": 8502
     }
   ]
 }
