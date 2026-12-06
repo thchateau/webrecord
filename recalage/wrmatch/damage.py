@@ -1,13 +1,19 @@
-"""Détection des dégradations de chaussée sur les images (modèle ONNX issu de degradations/).
+"""Détection des dégradations de chaussée sur les images (modèles ONNX issus de degradations/).
 
-Le modèle est un YOLO26 entraîné sur RDD2022, exporté par degradations/export_onnx.py :
-entrée [1,3,640,640] RGB 0–1 (letterbox centré, gris 114), sortie brute [1, 4+nc, 8400]
+Les modèles sont des YOLO26 exportés par degradations/export_onnx.py : entrée
+[1,3,640,640] RGB 0–1 (letterbox centré, gris 114), sortie brute [1, 4+nc, 8400]
 (NMS ici) ou, avec --e2e, [1, 300, 6] déjà filtrée. Les deux sont gérées.
+
+Plusieurs modèles peuvent être posés dans `models/` (list_models) ; chacun a ses
+classes, lues dans le modèle. Les classes connues (KNOWN_CLASSES) ont un libellé,
+une couleur et un poids par défaut pour le score ; les autres en reçoivent un
+automatiquement.
 """
 from __future__ import annotations
 
 import ast
 import io
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -23,7 +29,8 @@ except ImportError:  # pragma: no cover
 
 from .io import Dataset
 
-DEFAULT_MODEL = Path(__file__).resolve().parents[1] / "models" / "road_damage_yolo26s.onnx"
+MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
+DEFAULT_MODEL = MODELS_DIR / "road_damage_yolo26s.onnx"
 
 
 @dataclass(frozen=True)
@@ -33,16 +40,97 @@ class DamageClass:
     plural: str
     column: str     # nom de colonne dans les tableaux
     color: tuple[int, int, int]
+    weight: float = 1.0   # poids par défaut dans le score d'état (wrmatch.segments)
 
 
-CLASSES = {
-    "D00": DamageClass("D00", "fissure longitudinale", "fissures longitudinales", "fissure_longitudinale", (37, 99, 235)),
-    "D10": DamageClass("D10", "fissure transversale", "fissures transversales", "fissure_transversale", (234, 88, 12)),
-    "D20": DamageClass("D20", "faiencage", "faiencages", "faiencage", (147, 51, 234)),
-    "D40": DamageClass("D40", "nid de poule", "nids de poule", "nid_de_poule", (220, 38, 38)),
-}
+def _dc(code, label, plural, column, color, weight) -> DamageClass:
+    return DamageClass(code, label, plural, column, color, weight)
+
+
+# Classes des modèles connus. Poids : importance pour l'usager et l'entretien
+# (fissure = premier stade ; faïençage = fatigue de la structure ; nid de poule =
+# danger immédiat ; réparations et pontages = chaussée déjà traitée).
+KNOWN_CLASSES = {c.code: c for c in [
+    # RDD2022 (road_damage_yolo26s)
+    _dc("D00", "fissure longitudinale", "fissures longitudinales", "fissure_longitudinale", (37, 99, 235), 1.0),
+    _dc("D10", "fissure transversale", "fissures transversales", "fissure_transversale", (234, 88, 12), 1.0),
+    _dc("D20", "faiencage", "faiencages", "faiencage", (147, 51, 234), 2.0),
+    _dc("D40", "nid de poule", "nids de poule", "nid_de_poule", (220, 38, 38), 3.0),
+    # Logiroad road-surface-inspection (degradations/prepare_logiroad.py)
+    _dc("fissure", "fissure", "fissures", "fissure", (37, 99, 235), 1.0),
+    _dc("reparation", "reparation", "reparations", "reparation", (100, 116, 139), 0.5),
+    _dc("faiencage", "faiencage", "faiencages", "faiencage", (147, 51, 234), 2.0),
+    _dc("arrachement", "arrachement", "arrachements", "arrachement", (234, 88, 12), 1.5),
+    _dc("pontage", "pontage", "pontages", "pontage", (13, 148, 136), 0.5),
+    _dc("glacage_ressuage", "glacage / ressuage", "glacages / ressuages", "glacage_ressuage", (202, 138, 4), 1.0),
+    _dc("degradation_rive", "degradation de rive", "degradations de rive", "degradation_rive", (219, 39, 119), 1.5),
+    _dc("nid_de_poule", "nid de poule", "nids de poule", "nid_de_poule", (220, 38, 38), 3.0),
+]}
+RDD_CODES = ["D00", "D10", "D20", "D40"]
+CLASSES = {k: KNOWN_CLASSES[k] for k in RDD_CODES}   # classes du modèle par défaut (RDD2022)
 DAMAGE_COLUMNS = [c.column for c in CLASSES.values()]
 DETECTION_COLUMNS = ["filename", "code", "label", "score", "x1", "y1", "x2", "y2", "img_w", "img_h"]
+_FALLBACK_COLORS = [(31, 119, 180), (255, 127, 14), (44, 160, 44), (214, 39, 40), (148, 103, 189),
+                    (140, 86, 75), (227, 119, 194), (23, 190, 207), (188, 189, 34)]
+
+
+def class_of(code: str) -> DamageClass:
+    """Classe connue, sinon une classe générée (libellé = code, poids 1)."""
+    if code in KNOWN_CLASSES:
+        return KNOWN_CLASSES[code]
+    col = "".join(ch if ch.isalnum() else "_" for ch in str(code).lower())
+    return DamageClass(str(code), str(code).replace("_", " "), str(code).replace("_", " "), col,
+                       _FALLBACK_COLORS[sum(map(ord, str(code))) % len(_FALLBACK_COLORS)], 1.0)
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    path: Path
+    title: str               # « titre » du .json voisin, sinon le nom du fichier
+    codes: list[str]          # noms des classes, dans l'ordre du modèle
+
+    @property
+    def classes(self) -> list[DamageClass]:
+        return [class_of(c) for c in self.codes]
+
+
+def model_info(path: str | Path) -> ModelInfo:
+    """Titre et classes d'un modèle, lus dans le .json écrit par export_onnx.py (sinon dans l'ONNX)."""
+    path = Path(path)
+    meta = {}
+    side = path.with_suffix(".json")
+    if side.exists():
+        try:
+            meta = json.loads(side.read_text())
+        except ValueError:
+            meta = {}
+    names = meta.get("names")
+    if not names:
+        import onnxruntime as ort
+        m = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).get_modelmeta().custom_metadata_map
+        names = ast.literal_eval(m["names"]) if "names" in m else dict(enumerate(RDD_CODES))
+    codes = [str(names[k]) for k in sorted(names, key=int)]
+    return ModelInfo(path, meta.get("title") or path.stem, codes)
+
+
+def list_models(directory: str | Path = MODELS_DIR) -> list[ModelInfo]:
+    """Modèles ONNX disponibles, le modèle par défaut en premier."""
+    paths = sorted(Path(directory).glob("*.onnx"), key=lambda p: (p != DEFAULT_MODEL, p.name))
+    return [model_info(p) for p in paths]
+
+
+def resolve_model(name: str | Path | None) -> Path:
+    """Chemin d'un modèle : None → défaut ; chemin existant ; sinon nom dans models/ (avec ou sans .onnx)."""
+    if name in (None, "", "default"):
+        return DEFAULT_MODEL
+    p = Path(name)
+    if p.exists():
+        return p
+    cand = MODELS_DIR / (p.name if p.suffix == ".onnx" else f"{p.name}.onnx")
+    if cand.exists():
+        return cand
+    known = ", ".join(m.path.stem for m in list_models()) or "aucun"
+    raise FileNotFoundError(f"Modèle introuvable : {name} (modèles dans {MODELS_DIR} : {known})")
 
 
 class DamageDetector:
@@ -60,7 +148,12 @@ class DamageDetector:
         self.h, self.w = int(inp.shape[2]), int(inp.shape[3])
         meta = self.sess.get_modelmeta().custom_metadata_map
         names = ast.literal_eval(meta["names"]) if "names" in meta else {}
-        self.codes = {int(k): v for k, v in names.items()} or dict(enumerate(CLASSES))
+        self.codes = {int(k): str(v) for k, v in names.items()} or dict(enumerate(RDD_CODES))
+
+    @property
+    def classes(self) -> list[DamageClass]:
+        """Classes du modèle, dans son ordre."""
+        return [class_of(self.codes[k]) for k in sorted(self.codes)]
 
     def _preprocess(self, img: Image.Image):
         r = min(self.w / img.width, self.h / img.height)
@@ -135,7 +228,7 @@ def detect_dataset(
             det, (w, h) = detector.detect(data, conf=conf)
             for x1, y1, x2, y2, s, c in det:
                 code = detector.codes.get(int(c), str(int(c)))
-                label = CLASSES[code].label if code in CLASSES else code
+                label = class_of(code).label
                 rows.append((fn, code, label, round(float(s), 3),
                              *(round(float(v), 1) for v in (x1, y1, x2, y2)), w, h))
         if progress:
@@ -156,7 +249,7 @@ def draw_boxes(image: bytes | Image.Image, boxes: pd.DataFrame, width: int | Non
     except TypeError:  # Pillow ancien
         font = ImageFont.load_default()
     for b in boxes.sort_values("score").itertuples():
-        color = CLASSES[b.code].color if b.code in CLASSES else (255, 255, 0)
+        color = class_of(b.code).color
         d.rectangle([b.x1, b.y1, b.x2, b.y2], outline=color, width=lw)
         text = f"{b.label} {b.score:.2f}"
         tb = d.textbbox((0, 0), text, font=font)

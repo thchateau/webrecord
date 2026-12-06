@@ -28,14 +28,13 @@ from pyproj import Transformer
 from shapely.geometry import LineString
 from shapely.ops import linemerge, substring
 
-from .damage import CLASSES
+from .damage import CLASSES, DamageClass
 from .matching import utm_epsg
 from .osm import StreetNetwork
 
-# Poids par type de dégradation (importance pour l'usager et l'entretien) :
-# fissures = premier stade ; faïençage = fatigue de la structure, évolue en nid
-# de poule ; nid de poule = danger immédiat, réparation urgente.
-DEFAULT_WEIGHTS = {"D00": 1.0, "D10": 1.0, "D20": 2.0, "D40": 3.0}
+# Poids par type de dégradation : ceux des classes (wrmatch.damage.KNOWN_CLASSES).
+# Pour le modèle RDD2022 : fissures 1, faïençage 2, nid de poule 3.
+DEFAULT_WEIGHTS = {code: c.weight for code, c in CLASSES.items()}
 
 
 @dataclass(frozen=True)
@@ -61,10 +60,16 @@ def condition_of(score: float | None) -> Condition:
     return next(c for c in CONDITIONS if score >= c.min_score)
 
 
-def damage_index(counts: pd.DataFrame, n_images: pd.Series, weights: dict[str, float] | None = None) -> pd.Series:
-    """Somme pondérée des dégradations par image. `counts` a une colonne par type (DAMAGE_COLUMNS)."""
-    w = {**DEFAULT_WEIGHTS, **(weights or {})}
-    total = sum(counts[c.column] * w.get(code, 1.0) for code, c in CLASSES.items() if c.column in counts)
+def damage_index(counts: pd.DataFrame, n_images: pd.Series, weights: dict[str, float] | None = None,
+                 classes: list[DamageClass] | None = None) -> pd.Series:
+    """Somme pondérée des dégradations par image. `counts` a une colonne par classe (DamageClass.column).
+
+    `weights` (par code) remplace le poids par défaut de chaque classe.
+    """
+    classes = classes if classes is not None else list(CLASSES.values())
+    w = weights or {}
+    total = sum((counts[c.column] * w.get(c.code, c.weight) for c in classes if c.column in counts),
+                pd.Series(0.0, index=counts.index))
     return (total / n_images.where(n_images > 0)).astype(float)
 
 

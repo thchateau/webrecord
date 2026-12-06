@@ -2,6 +2,8 @@
 
     python export_onnx.py runs/rdd/yolo26s/weights/best.pt
     python export_onnx.py best.pt --check-images data/rdd_yolo/images/val --n 20
+    python export_onnx.py runs/logiroad/yolo26s/weights/best.pt --check-images data/logiroad_yolo/images/val \
+        --title "Logiroad – 8 classes (YOLO26s)" --install logiroad_yolo26s
 
 Produit, à côté du .pt :
   best.onnx       entrée « images » [1,3,H,W] float32 RGB 0–1, letterbox centré (gris 114)
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import shutil
 from collections import Counter
 from pathlib import Path
 
@@ -22,6 +25,7 @@ import numpy as np
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
+RECALAGE_MODELS = HERE.parent / "recalage" / "models"
 
 
 class OnnxDetector:
@@ -132,7 +136,10 @@ def check(pt: Path, onnx_path: Path, images: list[Path], imgsz: int, conf: float
 
 
 def export_onnx(pt: Path, imgsz: int = 640, opset: int | None = None,
-                check_images: Path | None = None, n_check: int = 10, e2e: bool = False) -> Path:
+                check_images: Path | None = None, n_check: int = 10, e2e: bool = False,
+                title: str | None = None, install: str | None = None) -> Path:
+    """Exporte `pt` en ONNX (+ .json). `title` : nom affiché dans l'application de recalage ;
+    `install` : copie aussi le modèle dans recalage/models/<install>.onnx (+ .json)."""
     from ultralytics import YOLO
 
     model = YOLO(str(pt))
@@ -146,6 +153,7 @@ def export_onnx(pt: Path, imgsz: int = 640, opset: int | None = None,
     det = OnnxDetector(onnx_path)
     out = det.sess.get_outputs()[0]
     info = {
+        **({"title": title} if title else {}),
         "model": pt.name, "onnx": onnx_path.name, "imgsz": [det.h, det.w],
         "names": {int(k): v for k, v in model.names.items()},
         "input": {"name": det.input_name, "layout": "NCHW", "color": "RGB", "scale": "0-1",
@@ -162,6 +170,12 @@ def export_onnx(pt: Path, imgsz: int = 640, opset: int | None = None,
     if check_images.is_dir():
         imgs = sorted(p for p in check_images.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
         check(pt, onnx_path, imgs[:: max(1, len(imgs) // n_check)][:n_check], imgsz)
+    if install:
+        dest = RECALAGE_MODELS / f"{install}.onnx"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(onnx_path, dest)
+        dest.with_suffix(".json").write_text(json.dumps({**info, "onnx": dest.name}, indent=2, ensure_ascii=False))
+        print(f"Installé pour le recalage : {dest}")
     return onnx_path
 
 
@@ -174,8 +188,11 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=10, help="nombre d'images de vérification")
     ap.add_argument("--e2e", action="store_true",
                     help="tête NMS-free de YOLO26, sortie [1,300,6] (plus simple, un peu moins précise)")
+    ap.add_argument("--title", help="nom affiché dans l'application de recalage (écrit dans le .json)")
+    ap.add_argument("--install", metavar="NOM",
+                    help="copier aussi le modèle dans recalage/models/NOM.onnx (+ .json)")
     a = ap.parse_args()
-    export_onnx(a.weights, a.imgsz, a.opset, a.check_images, a.n, a.e2e)
+    export_onnx(a.weights, a.imgsz, a.opset, a.check_images, a.n, a.e2e, a.title, a.install)
 
 
 if __name__ == "__main__":

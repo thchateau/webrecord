@@ -44,10 +44,11 @@ seul le recalage est relancé, sans retélécharger OSM.
 
 ## Dégradations de chaussée
 
-Si le modèle `models/road_damage_yolo26s.onnx` est présent, chaque image est
-analysée par le détecteur YOLO26 entraîné sur RDD2022 (voir
-`../degradations/`) : fissures longitudinales, fissures transversales,
-faïençage, nids de poule.
+Si un modèle est présent dans `models/`, chaque image est analysée par un
+détecteur YOLO26 (voir `../degradations/`). Par défaut, c'est
+`road_damage_yolo26s.onnx`, entraîné sur RDD2022 : fissures longitudinales,
+fissures transversales, faïençage, nids de poule. Le choix du modèle est
+décrit plus bas.
 
 - **Tableau image → rue** : colonne `degradations` (« 2 fissures
   longitudinales, 1 nid de poule ») et un compte par type.
@@ -71,7 +72,29 @@ En ligne de commande : `--damage` (et `--conf 0.3` pour changer le seuil).
 .venv/bin/python -m wrmatch webrecord_export.zip -o rues.xlsx --damage
 ```
 
-Pour un autre modèle : `--damage chemin/modele.onnx` (sortie d'`export_onnx.py`).
+### Choix du modèle
+
+Chaque fichier `.onnx` posé dans `models/` est proposé dans la liste
+« Modèle » de la barre latérale. Le titre affiché et les classes sont lus dans
+le `.json` voisin écrit par `degradations/export_onnx.py` :
+
+| Modèle | Données | Classes (poids par défaut) |
+|---|---|---|
+| `road_damage_yolo26s` (défaut) | RDD2022, routes étrangères | fissure longitudinale 1, fissure transversale 1, faïençage 2, nid de poule 3 |
+| `logiroad_yolo26s` | Logiroad, routes françaises | fissure 1, réparation 0,5, faïençage 2, arrachement 1,5, pontage 0,5, glaçage / ressuage 1, dégradation de rive 1,5, nid de poule 3 |
+
+Les colonnes du tableau, la légende et les poids du score suivent les classes
+du modèle choisi. Une classe inconnue reçoit le poids 1 et une couleur
+automatique. Changer de modèle relance la détection une fois ; les résultats
+de chaque modèle restent en cache.
+
+En ligne de commande :
+
+```bash
+.venv/bin/python -m wrmatch --list-models
+.venv/bin/python -m wrmatch export.zip -o rues.xlsx --damage logiroad_yolo26s --weights reparation=0,pontage=0
+.venv/bin/python -m wrmatch export.zip -o rues.xlsx --damage chemin/modele.onnx
+```
 
 ## Segments de rue et score d'état
 
@@ -89,10 +112,12 @@ score  = 100 / (1 + indice)
 
 | Dégradation | Poids par défaut | Pourquoi |
 |---|---|---|
-| fissure longitudinale | 1 | premier stade, sans danger immédiat |
-| fissure transversale | 1 | idem |
+| fissure (longitudinale, transversale) | 1 | premier stade, sans danger immédiat |
 | faïençage | 2 | fatigue de la structure, évolue en nid de poule |
 | nid de poule | 3 | danger pour l'usager, réparation urgente |
+| arrachement, dégradation de rive | 1,5 | perte de matériau (modèle Logiroad) |
+| glaçage / ressuage | 1 | perte d'adhérence (modèle Logiroad) |
+| réparation, pontage | 0,5 | chaussée déjà traitée (modèle Logiroad) |
 
 Les poids se règlent dans la barre latérale (« Poids des dégradations »).
 Diviser par le nombre d'images rend comparables des segments plus ou moins

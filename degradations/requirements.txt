@@ -6,3 +6,4 @@ onnxruntime>=1.20
 onnxslim>=0.1
 pyyaml>=6
 opencv-python-headless>=4.9  # redimensionnement identique à l'entraînement
+pyarrow>=15          # lecture du dataset Logiroad (Parquet)

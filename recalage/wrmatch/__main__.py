@@ -21,15 +21,25 @@ def main(argv=None) -> int:
     ap.add_argument("--max-dist", type=float, default=30, help="distance max à la rue (m)")
     ap.add_argument("--heading-weight", type=float, default=10, help="pénalité (m) pour une rue perpendiculaire au cap")
     ap.add_argument("--cache", default=str(DEFAULT_CACHE), help="dossier de cache des tuiles OSM")
-    ap.add_argument("--damage", nargs="?", const="default", metavar="MODELE.onnx",
-                    help="détecter les dégradations de chaussée (modèle ONNX ; défaut : models/road_damage_yolo26s.onnx)")
+    ap.add_argument("--damage", nargs="?", const="default", metavar="MODELE",
+                    help="détecter les dégradations de chaussée : nom d'un modèle de models/ (voir --list-models) "
+                         "ou chemin d'un .onnx ; défaut : road_damage_yolo26s")
+    ap.add_argument("--list-models", action="store_true", help="lister les modèles de dégradations et quitter")
     ap.add_argument("--conf", type=float, default=0.25, help="seuil de confiance des dégradations")
     ap.add_argument("--segment", type=float, default=100, metavar="M",
                     help="longueur des segments de rue (m) pour la synthèse et le score par segment")
     ap.add_argument("--min-images", type=int, default=3, metavar="N",
                     help="nombre d'images en dessous duquel un segment est marqué peu fiable")
     ap.add_argument("--weights", metavar="D00=1,D10=1,D20=2,D40=3",
-                    help="poids des dégradations dans le score (défaut : wrmatch.segments.DEFAULT_WEIGHTS)")
+                    help="poids des dégradations dans le score, par classe du modèle "
+                         "(défaut : poids de chaque classe, voir --list-models)")
+    if "--list-models" in (sys.argv[1:] if argv is None else argv):
+        from .damage import list_models
+
+        for m in list_models():
+            print(f"{m.path.stem}  ({m.title})")
+            print("    " + ", ".join(f"{c.code}={c.weight:g}" for c in m.classes))
+        return 0
     a = ap.parse_args(argv)
 
     ds = merge([load_path(i) for i in a.input])
@@ -40,14 +50,18 @@ def main(argv=None) -> int:
                        progress=lambda i, n: print(f"\rtuiles OSM {i}/{n}", end="", file=sys.stderr))
     print(file=sys.stderr)
     if a.damage:
-        from .damage import DEFAULT_MODEL, DamageDetector, detect_dataset
+        from .damage import DamageDetector, detect_dataset, resolve_model
 
-        det = DamageDetector(DEFAULT_MODEL if a.damage == "default" else a.damage)
+        det = DamageDetector(resolve_model(a.damage))
+        print(f"modèle : {det.path.name} ({', '.join(c.code for c in det.classes)})", file=sys.stderr)
         boxes = detect_dataset(ds, det, conf=min(a.conf, 0.1),
                                progress=lambda i, n: print(f"\rdégradations {i}/{n}", end="", file=sys.stderr))
         print(file=sys.stderr)
-        res = res.with_damage(boxes, conf=a.conf)
+        res = res.with_damage(boxes, conf=a.conf, classes=det.classes)
     weights = {k.strip(): float(v) for k, v in (kv.split("=") for kv in a.weights.split(","))} if a.weights else None
+    if weights and res.has_damage and (unknown := set(weights) - {c.code for c in res.classes}):
+        ap.error(f"--weights : classes inconnues pour ce modèle : {', '.join(sorted(unknown))} "
+                 f"(classes : {', '.join(c.code for c in res.classes)})")
     res = res.with_segments(a.segment, weights, a.min_images)
     for k, v in res.stats().items():
         print(f"  {k} : {v}", file=sys.stderr)

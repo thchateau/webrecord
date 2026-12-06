@@ -70,7 +70,7 @@ def main() -> None:
             model.add_callback("on_pretrain_routine_start", restore_workers)
         model.train(
             data=str(a.data), imgsz=a.imgsz, batch=a.batch, device=device, workers=a.workers,
-            fraction=a.fraction, project=str(a.project), name=a.name or Path(a.model).stem,
+            fraction=a.fraction, project=str(a.project.resolve()), name=a.name or Path(a.model).stem,
             exist_ok=False, seed=1337, deterministic=False, amp=True, plots=True, **hyp,
         )
 
@@ -81,7 +81,7 @@ def main() -> None:
     for j, c in enumerate(metrics.box.ap_class_index):
         print(f"  {metrics.names[int(c)]}: AP50 = {metrics.box.ap50[j]:.3f}")
     if not a.no_export:
-        export_onnx(best, imgsz=a.imgsz)
+        export_onnx(best, imgsz=a.imgsz, check_images=a.data.parent / "images" / "val")
 
 
 if __name__ == "__main__":

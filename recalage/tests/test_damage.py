@@ -168,3 +168,43 @@ def test_segment_reliability(street_result):
     assert r.with_segments(100, min_images=1).by_segment()["fiable"].all()
     assert r.with_segments(100, min_images=1).by_segment().iloc[0]["score"] == 40
     assert len(last) == 5
+
+
+def test_other_model_classes(street_result):
+    """Modèle aux classes Logiroad : colonnes, résumé et poids suivent les classes du modèle."""
+    from wrmatch.damage import KNOWN_CLASSES
+    codes = ["fissure", "reparation", "faiencage", "arrachement", "pontage", "glacage_ressuage",
+             "degradation_rive", "nid_de_poule"]
+    classes = [KNOWN_CLASSES[c] for c in codes]
+    boxes = pd.DataFrame([
+        ("a00.jpg", "nid_de_poule", "nid de poule", 0.9, 0, 0, 1, 1, 10, 10),
+        ("a01.jpg", "reparation", "reparation", 0.9, 0, 0, 1, 1, 10, 10),
+        ("a01.jpg", "reparation", "reparation", 0.8, 0, 0, 1, 1, 10, 10),
+    ], columns=DETECTION_COLUMNS)
+    r = street_result.with_damage(boxes, classes=classes).with_segments(100)
+    assert r.damage_columns == codes and "fissure_longitudinale" not in r.table.columns
+    row = r.table.set_index("filename").loc["a01.jpg"]
+    assert row["reparation"] == 2 and row["degradations"] == "2 reparations"
+    seg = r.by_segment().iloc[0]
+    assert seg["indice"] == pytest.approx((3 + 2 * 0.5) / 4)       # nid de poule 3, réparation 0,5
+    assert r.with_segments(100, weights={"reparation": 0}).by_segment().iloc[0]["indice"] == pytest.approx(0.75)
+    # Changer de modèle remplace les colonnes de l'ancien.
+    r2 = r.with_damage(boxes.iloc[:0], classes=[KNOWN_CLASSES[c] for c in ("D00", "D10", "D20", "D40")])
+    assert "reparation" not in r2.table.columns and "fissure_longitudinale" in r2.table.columns
+
+
+def test_list_and_resolve_models(tmp_path):
+    from wrmatch.damage import class_of, list_models, model_info, resolve_model
+    models = list_models()
+    if DEFAULT_MODEL.exists():
+        assert models[0].path == DEFAULT_MODEL and models[0].codes == ["D00", "D10", "D20", "D40"]
+        assert resolve_model(None) == DEFAULT_MODEL == resolve_model(DEFAULT_MODEL.stem)
+    with pytest.raises(FileNotFoundError):
+        resolve_model("inexistant")
+    # Le titre et les classes viennent du .json voisin.
+    (tmp_path / "m.onnx").write_bytes(b"")
+    (tmp_path / "m.json").write_text('{"title": "Essai", "names": {"0": "fissure", "1": "Truc bizarre"}}')
+    m = model_info(tmp_path / "m.onnx")
+    assert m.title == "Essai" and m.codes == ["fissure", "Truc bizarre"]
+    unknown = class_of("Truc bizarre")
+    assert unknown.column == "truc_bizarre" and unknown.weight == 1.0 and len(unknown.color) == 3

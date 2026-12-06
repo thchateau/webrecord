@@ -1,4 +1,5 @@
 {
+  "title": "RDD2022 – 4 classes (YOLO26s)",
   "model": "best.pt",
   "onnx": "best.onnx",
   "imgsz": [

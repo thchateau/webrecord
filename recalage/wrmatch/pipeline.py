@@ -7,11 +7,11 @@ from typing import Callable
 
 import pandas as pd
 
-from .damage import CLASSES, DAMAGE_COLUMNS
+from .damage import CLASSES, DamageClass, class_of
 from .io import Dataset
 from .matching import MatchParams, match_points, street_geometries
 from .osm import StreetNetwork, fetch_network
-from .segments import DEFAULT_WEIGHTS, build_segments, condition_of, damage_index, score_of
+from .segments import build_segments, condition_of, damage_index, score_of
 
 DEFAULT_CACHE = Path.home() / ".cache" / "wrmatch" / "osm_tiles"
 
@@ -32,43 +32,65 @@ class MatchResult:
     segments: pd.DataFrame | None = None     # géométrie des segments (with_segments)
     segment_length_m: float | None = None
     min_images: int = 3                      # en dessous : segment « peu fiable »
-    weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))  # poids par code (D00…)
+    classes: list[DamageClass] = field(default_factory=lambda: list(CLASSES.values()))  # classes du modèle
+    weights: dict[str, float] = field(default_factory=dict)   # poids par code, remplace DamageClass.weight
 
     @property
     def has_damage(self) -> bool:
         return self.detections is not None
 
-    def with_damage(self, detections: pd.DataFrame, conf: float = 0.25) -> "MatchResult":
+    @property
+    def damage_columns(self) -> list[str]:
+        """Colonnes de comptage, une par classe du modèle."""
+        return [c.column for c in self.classes]
+
+    @property
+    def effective_weights(self) -> dict[str, float]:
+        """Poids utilisés pour le score, par code de classe."""
+        return {c.code: self.weights.get(c.code, c.weight) for c in self.classes}
+
+    def with_damage(self, detections: pd.DataFrame, conf: float = 0.25,
+                    classes: list[DamageClass] | None = None) -> "MatchResult":
         """Ajoute les dégradations détectées (wrmatch.damage.detect_dataset), filtrées au seuil `conf`.
 
-        Colonnes ajoutées au tableau : une par type de dégradation (nombre de boîtes),
+        `classes` : classes du modèle (DamageDetector.classes) ; par défaut, celles du
+        modèle RDD2022 complétées des codes présents dans `detections`.
+        Colonnes ajoutées au tableau : une par classe (nombre de boîtes),
         `n_degradations` et `degradations` (résumé lisible).
         """
+        if classes is None:
+            classes = list(CLASSES.values())
+            classes += [class_of(c) for c in dict.fromkeys(detections["code"]) if c not in CLASSES]
+        classes = list(classes)
+        cols_d = [c.column for c in classes]
+        col_of = {c.code: c.column for c in classes}
         det = detections[detections["score"] >= conf].copy()
         street = self.table.set_index("filename")["street"]
         det.insert(1, "street", det["filename"].map(street))
-        counts = (det.assign(col=det["code"].map(lambda c: CLASSES[c].column if c in CLASSES else c))
+        counts = (det.assign(col=det["code"].map(lambda c: col_of.get(c, c)))
                   .pivot_table(index="filename", columns="col", values="score", aggfunc="size", fill_value=0)
-                  .reindex(columns=DAMAGE_COLUMNS, fill_value=0))
-        t = self.table.drop(columns=[c for c in [*DAMAGE_COLUMNS, "n_degradations", "degradations"]
+                  .reindex(columns=cols_d, fill_value=0))
+        old = self.damage_columns if self.has_damage else []
+        t = self.table.drop(columns=[c for c in [*old, *cols_d, "n_degradations", "degradations"]
                                      if c in self.table.columns])
         t = t.join(counts, on="filename")
-        t[DAMAGE_COLUMNS] = t[DAMAGE_COLUMNS].fillna(0).astype(int)
-        t["n_degradations"] = t[DAMAGE_COLUMNS].sum(axis=1)
-        t["degradations"] = t.apply(_summary, axis=1)
+        t[cols_d] = t[cols_d].fillna(0).astype(int)
+        t["n_degradations"] = t[cols_d].sum(axis=1)
+        t["degradations"] = t.apply(lambda r: _summary(r, classes), axis=1) if len(t) else ""
         pos = t.columns.get_loc("match_status") + 1   # après le statut, pour l'affichage
         cols = list(t.columns)
-        for c in ["degradations", "n_degradations", *DAMAGE_COLUMNS][::-1]:
+        for c in ["degradations", "n_degradations", *cols_d][::-1]:
             cols.remove(c)
             cols.insert(pos, c)
-        return replace(self, table=t[cols], detections=det.reset_index(drop=True), damage_conf=conf)
+        return replace(self, table=t[cols], detections=det.reset_index(drop=True), damage_conf=conf,
+                       classes=classes)
 
     def with_segments(self, length_m: float = 100.0, weights: dict[str, float] | None = None,
                       min_images: int | None = None) -> "MatchResult":
         """Découpe les rues parcourues en segments d'environ `length_m` (voir wrmatch.segments).
 
         Ajoute au tableau `segment_id` et `segment` (libellé). `weights` : poids par
-        code de dégradation pour le score (défaut : segments.DEFAULT_WEIGHTS).
+        code de dégradation pour le score (défaut : DamageClass.weight de chaque classe).
         `min_images` : nombre d'images en dessous duquel le score d'un segment est
         marqué peu fiable (colonne `fiable` de by_segment ; défaut 3).
         """
@@ -78,7 +100,7 @@ class MatchResult:
         t.insert(pos, "segment_id", ids)
         t.insert(pos + 1, "segment", ids.map(segs.set_index("segment_id")["segment"]) if len(segs) else None)
         return replace(self, table=t, segments=segs, segment_length_m=length_m,
-                       weights={**DEFAULT_WEIGHTS, **(weights or self.weights)},
+                       weights=dict(self.weights if weights is None else weights),
                        min_images=self.min_images if min_images is None else int(min_images))
 
     def _damage_stats(self, g, n_images: pd.Series) -> pd.DataFrame:
@@ -86,10 +108,10 @@ class MatchResult:
         df = pd.DataFrame(index=n_images.index)
         df["n_images_degradees"] = g["n_degradations"].apply(lambda s: int((s > 0).sum())).reindex(df.index).fillna(0).astype(int)
         df["part_degradee_pct"] = (100 * df["n_images_degradees"] / n_images.where(n_images > 0)).round(0)
-        for c in DAMAGE_COLUMNS:
+        for c in self.damage_columns:
             df[c] = g[c].sum().reindex(df.index).fillna(0).astype(int)
-        df["degradations"] = df.apply(_summary, axis=1)
-        df["indice"] = damage_index(df, n_images, self.weights).round(2)
+        df["degradations"] = df.apply(lambda r: _summary(r, self.classes), axis=1) if len(df) else ""
+        df["indice"] = damage_index(df, n_images, self.weights, self.classes).round(2)
         df["score"] = score_of(df["indice"])
         df["etat"] = df["score"].map(lambda v: condition_of(v).label)
         return df
@@ -127,7 +149,7 @@ class MatchResult:
         t = self.table.dropna(subset=["street"])
         base = ["street", "n_images", "first_image", "last_image", "mean_dist_m"]
         if t.empty:
-            return pd.DataFrame(columns=base + (["n_images_degradees", *DAMAGE_COLUMNS] if self.has_damage else []))
+            return pd.DataFrame(columns=base + (["n_images_degradees", *self.damage_columns] if self.has_damage else []))
         g = t.groupby("street", sort=False)
         df = pd.DataFrame({
             "n_images": g.size(),
@@ -186,10 +208,10 @@ def run_matching(
     return MatchResult(table[cols], network, params)
 
 
-def _summary(row) -> str:
+def _summary(row, classes: list[DamageClass]) -> str:
     """« 2 fissures longitudinales, 1 nid de poule » à partir des colonnes de comptage."""
     parts = []
-    for c in CLASSES.values():
+    for c in classes:
         n = int(row.get(c.column, 0) or 0)
         if n:
             parts.append(f"{n} {c.label if n == 1 else c.plural}")

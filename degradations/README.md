@@ -120,6 +120,57 @@ for x1, y1, x2, y2, score, cls in det(Image.open("photo.jpg"), conf=0.3):
     print(det.names[int(cls)], round(score, 2))
 ```
 
+## Dataset Logiroad (road-surface-inspection)
+
+Export CVAT↔HF du projet CVAT 152 de Logiroad : routes françaises, masques de
+segmentation (COCO RLE) dans des fichiers Parquet. `prepare_logiroad.py` le
+convertit en **YOLO détection** : chaque masque devient la boîte qui
+l'englobe. Les boîtes obtenues sont identiques au pixel près aux `bbox`
+enregistrées par CVAT.
+
+```bash
+.venv/bin/python prepare_logiroad.py --src ".../road-surface-inspection-dataset"
+.venv/bin/python train.py --data data/logiroad_yolo/logiroad.yaml --project runs/logiroad --epochs 50
+.venv/bin/python export_onnx.py runs/logiroad/yolo26s/weights/best.pt \
+    --check-images data/logiroad_yolo/images/val \
+    --title "Logiroad – 8 classes (YOLO26s)" --install logiroad_yolo26s
+```
+
+`--install` copie le modèle dans `recalage/models/`, où l'application de
+recalage le propose dans sa liste « Modèle ».
+
+Quelques images sont stockées en AVIF ou WebP alors qu'elles sont déclarées
+JPEG ; OpenCV ne lit pas l'AVIF. Le script les réencode en JPEG (qualité 95).
+
+| Classe | Nom | Classes CVAT d'origine |
+|---|---|---|
+| 0 | fissure | Fissure |
+| 1 | reparation | Autre réparation + Découpe |
+| 2 | faiencage | Faïençage |
+| 3 | arrachement | Arrachement superficiel + Arrachement profond |
+| 4 | pontage | Pontage |
+| 5 | glacage_ressuage | Glaçage ou Ressuage |
+| 6 | degradation_rive | Dégradation de rive |
+| 7 | nid_de_poule | Nid de poule |
+
+Objets retirés : Emergence, Zone d'émergence dégradée, Orniérage très
+marqué, Pavés dégradés, Reflet météo.
+
+Images gardées :
+
+- toutes les images annotées en segmentation. Si tous leurs objets sont
+  retirés, le fichier d'étiquettes est vide ;
+- les images taguées « Route saine » sans objet, comme exemples négatifs.
+
+Images exclues :
+
+- celles taguées « Ne pas utiliser » ;
+- celles qui n'ont que des tags de classification : leurs dégradations n'ont
+  pas été dessinées.
+
+Le découpage train / val / test est celui du dataset. Les JPEG sont copiés
+sans recompression dans `data/logiroad_yolo/`.
+
 ## Licences
 
 - RDD2022 : aucune licence n'est indiquée sur FigShare ; les auteurs

@@ -17,12 +17,12 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from wrmatch import export  # noqa: E402
-from wrmatch.damage import CLASSES, DAMAGE_COLUMNS, DEFAULT_MODEL, DamageDetector, detect_dataset, draw_boxes  # noqa: E402
+from wrmatch.damage import DamageDetector, class_of, detect_dataset, draw_boxes, list_models  # noqa: E402
 from wrmatch.io import load_bytes, load_path, merge  # noqa: E402
 from wrmatch.matching import DEFAULT_CLASSES, MatchParams  # noqa: E402
 from wrmatch.osm import load_osm_file  # noqa: E402
 from wrmatch.pipeline import get_network, run_matching  # noqa: E402
-from wrmatch.segments import CONDITIONS, DEFAULT_WEIGHTS, NOT_COVERED, condition_of  # noqa: E402
+from wrmatch.segments import CONDITIONS, NOT_COVERED, condition_of  # noqa: E402
 
 st.set_page_config(page_title="WebRecord – recalage OSM", page_icon="🗺️", layout="wide")
 
@@ -59,12 +59,18 @@ with st.sidebar:
                              default=DEFAULT_CLASSES)
 
     st.header("3. Dégradations")
-    if DEFAULT_MODEL.exists():
-        damage_on = st.toggle("Détecter les dégradations de chaussée", value=True,
-                              help=f"Modèle YOLO26 entraîné sur RDD2022 ({DEFAULT_MODEL.name}).")
+    models = list_models()
+    model = None
+    if models:
+        damage_on = st.toggle("Détecter les dégradations de chaussée", value=True)
+        by_path = {str(m.path): m for m in models}
+        model = by_path[st.selectbox("Modèle", list(by_path), format_func=lambda p: by_path[p].title,
+                                     disabled=not damage_on, key="model",
+                                     help="Modèles ONNX du dossier recalage/models (voir degradations/README.md).")]
+        st.caption("Classes : " + ", ".join(c.label for c in model.classes))
     else:
         damage_on = False
-        st.caption(f"Modèle absent ({DEFAULT_MODEL}) : voir degradations/README.md.")
+        st.caption("Aucun modèle dans recalage/models : voir degradations/README.md.")
     conf = st.slider("Seuil de confiance", 0.10, 0.90, 0.25, 0.05, disabled=not damage_on,
                      help="Plus haut : moins de fausses détections, mais des dégradations manquées.")
     show_boxes = st.toggle("Boîtes sur l'image", value=True, disabled=not damage_on)
@@ -80,9 +86,9 @@ with st.sidebar:
                            help="En dessous, le segment est dessiné pâle et fin, et classé « peu fiable ».")
     with st.expander("Poids des dégradations (score)"):
         st.caption("score = 100 / (1 + Σ poids × nombre de boîtes / nombre d'images)")
-        weights = {code: st.number_input(c.label.capitalize(), 0.0, 10.0, DEFAULT_WEIGHTS[code], 0.5, key=f"w_{code}",
-                                         disabled=not damage_on)
-                   for code, c in CLASSES.items()}
+        weights = {c.code: st.number_input(c.label.capitalize(), 0.0, 10.0, c.weight, 0.5, key=f"w_{c.code}",
+                                           disabled=not damage_on)
+                   for c in (model.classes if model else [])}
 
     has_input = bool(ups) or bool(local_path.strip())
     go = st.button("Recaler", type="primary", width="stretch", disabled=not has_input)
@@ -156,16 +162,17 @@ def get_detector(path: str, mtime: float) -> DamageDetector:
     return DamageDetector(path)
 
 
-# Détection faite une fois par jeu de données, à seuil bas (0,1) ; le curseur filtre ensuite.
+# Détection faite une fois par jeu de données et par modèle, à seuil bas (0,1) ; le curseur filtre ensuite.
 if damage_on and ds.has_images:
     cache = st.session_state.setdefault("detections", {})
-    if src_id not in cache:
-        det = get_detector(str(DEFAULT_MODEL), DEFAULT_MODEL.stat().st_mtime)
-        bar = st.progress(0.0, "Détection des dégradations…")
-        cache[src_id] = detect_dataset(ds, det, conf=0.1,
-                                       progress=lambda i, n: bar.progress(i / n, f"Dégradations : image {i}/{n}"))
+    det = get_detector(str(model.path), model.path.stat().st_mtime)
+    dkey = (src_id, str(model.path), model.path.stat().st_mtime)
+    if dkey not in cache:
+        bar = st.progress(0.0, f"Détection des dégradations ({model.title})…")
+        cache[dkey] = detect_dataset(ds, det, conf=0.1,
+                                     progress=lambda i, n: bar.progress(i / n, f"Dégradations : image {i}/{n}"))
         bar.empty()
-    res = res.with_damage(cache[src_id], conf=conf)
+    res = res.with_damage(cache[dkey], conf=conf, classes=det.classes)
 elif damage_on:
     st.warning("Les images ne sont pas dans les données chargées : détection des dégradations impossible.")
 res = res.with_segments(seg_len, weights, min_images)
@@ -183,7 +190,7 @@ st.caption(f"Réseau : {len(res.network)} voies ({res.network.source}). Données
 streets = [{**s_, "filename": s_["name"], "street_txt": s_["highway"], "dist_txt": "", "dmg_txt": ""} for s_ in res.streets_for_map()]
 def damage_color(row) -> list[int]:
     """Couleur du type de dégradation le plus fréquent sur l'image, gris si aucune."""
-    counts = [(row[c.column], c.color) for c in CLASSES.values()]
+    counts = [(row[c.column], c.color) for c in res.classes]
     n, color = max(counts, key=lambda x: x[0])
     return list(color) if n > 0 else [175, 175, 175]
 
@@ -257,7 +264,7 @@ with left:
             + f". Trait pâle et fin : moins de {min_images} images (peu fiable). Points blancs : images. "
             "Cliquer un segment filtre le tableau des images.", unsafe_allow_html=True)
     elif by_damage:
-        legend = " · ".join(f"<span style='color:rgb{c.color}'>●</span> {c.label}" for c in CLASSES.values())
+        legend = " · ".join(f"<span style='color:rgb{c.color}'>●</span> {c.label}" for c in res.classes)
         st.caption("Position recalée colorée par dégradation principale (gros point) : " + legend
                    + " · <span style='color:#aaa'>●</span> aucune · rouge pâle : position GPS.",
                    unsafe_allow_html=True)
@@ -332,7 +339,7 @@ def show_image(fn: str) -> None:
     if boxes is not None:
         if len(boxes):
             st.markdown("**Dégradations :** " + " · ".join(
-                f"<span style='color:rgb{CLASSES[b.code].color}'>■</span> {b.label} ({b.score:.2f})"
+                f"<span style='color:rgb{class_of(b.code).color}'>■</span> {b.label} ({b.score:.2f})"
                 for b in boxes.sort_values("score", ascending=False).itertuples()), unsafe_allow_html=True)
         else:
             st.markdown(f"**Dégradations :** aucune au seuil {res.damage_conf:.2f}")
@@ -400,13 +407,13 @@ if res.has_damage:
     st.caption(f"Dégradations détectées au seuil {res.damage_conf:.2f} (nombre de boîtes par type). "
                "Rues triées de la plus dégradée (score le plus bas) à la meilleure.")
     bs = bs[["street", "score", "etat", "indice", "n_images", "n_images_degradees", "part_degradee_pct",
-             *DAMAGE_COLUMNS, "mean_dist_m", "first_image", "last_image"]]
+             *res.damage_columns, "mean_dist_m", "first_image", "last_image"]]
     street_cfg |= {
         **SCORE_CFG,
         "n_images_degradees": "Images dégradées",
         "part_degradee_pct": st.column_config.ProgressColumn("Part dégradée", format="%d %%", min_value=0,
                                                               max_value=100),
-        **{c.column: st.column_config.NumberColumn(c.label.capitalize()) for c in CLASSES.values()},
+        **{c.column: st.column_config.NumberColumn(c.label.capitalize()) for c in res.classes},
     }
 st.dataframe(bs, hide_index=True, width="stretch", column_config=street_cfg)
 
@@ -415,15 +422,15 @@ seg_cols = ["segment", "n_images", "first_image"]
 seg_cfg = {"segment": "Segment", "n_images": "Images", "first_image": "Première image",
            "length_m": st.column_config.NumberColumn("Longueur (m)", format="%.0f")}
 if res.has_damage:
-    w_txt = ", ".join(f"{CLASSES[k].label} {v:g}" for k, v in res.weights.items())
+    w_txt = ", ".join(f"{class_of(k).label} {v:g}" for k, v in res.effective_weights.items())
     st.caption(f"Score = 100 / (1 + indice), indice = somme pondérée des dégradations par image ({w_txt}). "
                f"Segments fiables (au moins {min_images} images) du plus dégradé au meilleur, puis peu fiables ; "
                "« non couvert » : aucune image sur ce segment.")
-    seg_cols = ["segment", "score", "etat", "fiable", "indice", "n_images", "n_images_degradees", *DAMAGE_COLUMNS,
+    seg_cols = ["segment", "score", "etat", "fiable", "indice", "n_images", "n_images_degradees", *res.damage_columns,
                 "length_m", "first_image"]
     seg_cfg |= {**SCORE_CFG, "n_images_degradees": "Images dégradées",
                 "fiable": st.column_config.CheckboxColumn("Fiable", help=f"Au moins {min_images} images"),
-                **{c.column: st.column_config.NumberColumn(c.label.capitalize()) for c in CLASSES.values()}}
+                **{c.column: st.column_config.NumberColumn(c.label.capitalize()) for c in res.classes}}
 st.dataframe(segs[seg_cols].assign(etat=segs["etat"].fillna("non couvert")) if "etat" in seg_cols else segs[seg_cols],
              hide_index=True, width="stretch", column_config=seg_cfg, height=320)
 
