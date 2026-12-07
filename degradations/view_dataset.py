@@ -13,7 +13,8 @@ Onglets :
   dégradations non annotées ou les annotations douteuses. Les boîtes s'y
   modifient à la souris (ajout, suppression, déplacement, redimensionnement,
   classe) ; voir save_labels pour ce qui est écrit. Elles sont enregistrées
-  avec « Enregistrer », et d'office quand on change d'image.
+  avec « Enregistrer », et d'office quand on change d'image. Bouton ⛶ (ou F) :
+  l'éditeur en plein écran, la navigation entre images y reste possible.
 
 Dataset regroupé (merge_datasets.py, avec un sources.json) : toutes les
 images de chaque split, filtrables par provenance (ext, rdd) ; l'éditeur ne
@@ -336,6 +337,13 @@ def _bbox_editor(js_mtime: float):
     .cv { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; touch-action: none; }
     [data-role=b] { cursor: move; } .pred { cursor: copy; }
     .help { font-size: .78rem; opacity: .65; margin-top: .3rem; }
+    .ti { font-size: .85rem; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }
+    .bbe:not(.full) .ti { display: none; }
+    /* plein écran : l'éditeur couvre la fenêtre, l'image ajustée (viewBox « meet ») sous la barre */
+    .bbe.full { position: fixed; inset: 0; z-index: 1000000; display: flex; flex-direction: column;
+      box-sizing: border-box; padding: .5rem; background: var(--st-background-color, #fff); }
+    .bbe.full .cv { flex: 1; min-height: 0; height: 100%; }
+    .bbe.full .help { display: none; }
     """
     return st.components.v2.component("bbox_editor", css=css, js=(HERE / "bbox_editor.js").read_text())
 
@@ -505,9 +513,11 @@ with tab_img:
             allowed = allowed_classes(names, amb, sources, src_img, split)
             ctx = {"yaml": str(yaml_path), "split": split, "img": r.path}
             rev = f"{yaml_path}|{split}|{r.image}|{st.session_state.get('n_saves', 0)}"
+            title = (f"{st.session_state.idx + 1} / {len(sel)} · {r.image}"
+                     + (f" · {SRC_LABEL.get(src_img, src_img)}" if sources else ""))
             res = bbox_editor()(
                 key="bbox_editor", on_save_change=lambda: None,
-                data={"rev": rev, "ctx": ctx, "src": src, "W": w_, "H": h_, "preds": pr, "allowed": allowed,
+                data={"rev": rev, "ctx": ctx, "title": title, "src": src, "W": w_, "H": h_, "preds": pr, "allowed": allowed,
                       "names": [names.get(k, str(k)) for k in range(max(names) + 1)], "colors": hexcol,
                       "boxes": bx[["cls", "cx", "cy", "w", "h"]].astype(float).values.tolist()})
             ev = res.get("save") if hasattr(res, "get") else getattr(res, "save", None)

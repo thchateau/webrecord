@@ -238,7 +238,8 @@ défaut) permet de modifier les annotations à la souris :
 | clic sur un pointillé du modèle | l'ajouter comme boîte, avec la classe prédite |
 | Suppr | supprimer la boîte sélectionnée |
 | 1 à 9, ou la liste « Classe » | changer la classe (parmi celles proposées) |
-| Ctrl+Z, Échap | annuler, désélectionner |
+| Ctrl+Z, Échap | annuler, désélectionner (Échap sans sélection : quitter le plein écran) |
+| ⛶ ou F | plein écran : l'éditeur couvre la fenêtre, on y passe d'une image à l'autre |
 | → ou Entrée, ← (ou ◀ ▶) | enregistrer, puis image suivante / précédente |
 
 Les modifications sont enregistrées avec « Enregistrer », et d'office quand

@@ -1,6 +1,6 @@
 // Éditeur de boîtes englobantes pour view_dataset.py (composant Streamlit v2).
 //
-// data = {rev, ctx, src, W, H, names: [..], colors: ["#rrggbb", ..],
+// data = {rev, ctx, title, src, W, H, names: [..], colors: ["#rrggbb", ..],
 //         allowed: [classes proposées, dans l'ordre des touches 1–9],
 //         boxes: [[classe, cx, cy, w, h], ..]            (YOLO, relatif 0–1)
 //         preds: [[classe | -1, x1, y1, x2, y2, score, nom], ..]   (relatif 0–1)}
@@ -11,6 +11,10 @@
 // sur l'élément racine et remis à zéro quand data.rev change (autre image,
 // ou fichier réenregistré). Si les boîtes de l'image quittée avaient changé,
 // elles sont envoyées d'abord (auto: true) : changer d'image enregistre.
+//
+// Plein écran (bouton ⛶ ou touche F, Échap pour sortir) : l'éditeur couvre la
+// fenêtre (classe « full », position fixe), l'image ajustée ; il y reste d'une
+// image à l'autre. Le plein écran du navigateur est demandé en plus, s'il est permis.
 
 const HANDLES = { nw: "nwse", se: "nwse", ne: "nesw", sw: "nesw", n: "ns", s: "ns", e: "ew", w: "ew" };
 const MIN_PX = 3;                       // côté minimal d'une boîte, en pixels de l'image affichée
@@ -26,6 +30,7 @@ export default function (component) {
     if (S.rev !== null && JSON.stringify(S.boxes) !== S.orig) S.save(0, true);
     S.rev = data.rev;
     S.ctx = data.ctx;
+    S.title.textContent = data.title ?? "";
     S.boxes = (data.boxes || []).map(([c, cx, cy, w, h]) => ({ c, x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 }));
     S.orig = JSON.stringify(S.boxes);
     S.undo = [];
@@ -57,6 +62,8 @@ function build(parent) {
       <button data-a="reset">Revenir au fichier</button>
       <span class="st"></span>
       <span class="sp"></span>
+      <span class="ti"></span>
+      <button data-a="full" title="F : plein écran">⛶</button>
       <button data-a="prev" title="← : enregistrer et image précédente">◀</button>
       <button data-a="next" title="→ : enregistrer et image suivante">▶</button>
       <button data-a="save" class="pri">Enregistrer</button>
@@ -68,13 +75,13 @@ function build(parent) {
     </svg>
     <div class="help">Glisser sur le fond : nouvelle boîte · glisser une boîte : la déplacer ·
       poignées : redimensionner · clic sur un pointillé du modèle : l'ajouter comme boîte ·
-      Suppr : supprimer · 1–9 : classe · Ctrl+Z : annuler · Échap : désélectionner ·
-      ← → ou Entrée : changer d'image (les modifications sont enregistrées d'office)</div>`;
+      Suppr : supprimer · 1–9 : classe · Ctrl+Z : annuler · Échap : désélectionner, puis quitter le plein écran ·
+      ← → ou Entrée : changer d'image (les modifications sont enregistrées d'office) · F : plein écran</div>`;
   parent.appendChild(root);
   const S = {
     root, svg: root.querySelector("svg"), img: root.querySelector("image"),
     gp: root.querySelector("g.pr"), gb: root.querySelector("g.bx"),
-    selCls: root.querySelector("select.cls"), status: root.querySelector(".st"),
+    selCls: root.querySelector("select.cls"), status: root.querySelector(".st"), title: root.querySelector(".ti"),
     boxes: [], undo: [], sel: -1, cls: 0, drag: null, rev: null, ctx: null, allowed: [],
   };
   root.__s = S;
@@ -82,11 +89,15 @@ function build(parent) {
   const snapshot = () => JSON.stringify(S.boxes);
   const push = (snap) => { S.undo.push(snap ?? snapshot()); if (S.undo.length > 200) S.undo.shift(); };
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  // L'image remplit le SVG en largeur, mais en plein écran elle est centrée (viewBox, « meet ») :
+  // coordonnées par la matrice écran → SVG, et px = pixels écran par unité relative.
   const pt = (e) => {
-    const r = S.svg.getBoundingClientRect();
-    return { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height), r };
+    const m = S.svg.getScreenCTM();
+    const q = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+    const { W, H } = S.data;
+    return { x: clamp(q.x / W), y: clamp(q.y / H), px: { w: W * m.a, h: H * m.d } };
   };
-  const tiny = (b, r) => Math.abs(b.x2 - b.x1) * r.width < MIN_PX || Math.abs(b.y2 - b.y1) * r.height < MIN_PX;
+  const tiny = (b, px) => Math.abs(b.x2 - b.x1) * px.w < MIN_PX || Math.abs(b.y2 - b.y1) * px.h < MIN_PX;
 
   // nav : -1 / 1 = passer à l'image précédente / suivante après l'enregistrement
   S.save = (nav = 0, auto = false) => {
@@ -108,6 +119,11 @@ function build(parent) {
     savenext() { S.save(1); },
     next() { S.save(1); },
     prev() { S.save(-1); },
+    full(on = !root.classList.contains("full")) {
+      root.classList.toggle("full", on);
+      if (on && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+      if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    },
   };
   root.querySelector(".bar").addEventListener("click", (e) => {
     const a = e.target.closest("button")?.dataset.a;
@@ -149,7 +165,7 @@ function build(parent) {
     const p = pt(e);
     if (d.k === "new") {
       if (!d.moved) {
-        if (Math.hypot((p.x - d.p0.x) * p.r.width, (p.y - d.p0.y) * p.r.height) < 4) return;
+        if (Math.hypot((p.x - d.p0.x) * p.px.w, (p.y - d.p0.y) * p.px.h) < 4) return;
         S.boxes.push({ c: S.cls, x1: d.p0.x, y1: d.p0.y, x2: p.x, y2: p.y });
         d.i = S.sel = S.boxes.length - 1;
       }
@@ -177,7 +193,7 @@ function build(parent) {
     const b = S.boxes[d.i];
     [b.x1, b.x2] = [Math.min(b.x1, b.x2), Math.max(b.x1, b.x2)];
     [b.y1, b.y2] = [Math.min(b.y1, b.y2), Math.max(b.y1, b.y2)];
-    if (tiny(b, S.svg.getBoundingClientRect())) {          // boîte dégénérée : on annule le geste
+    if (tiny(b, pt(e).px)) {          // boîte dégénérée : on annule le geste
       S.boxes = JSON.parse(d.snap);
       S.sel = -1;
     } else {
@@ -194,9 +210,10 @@ function build(parent) {
     const k = e.key;
     if (k === "Delete" || k === "Backspace") act.del();
     else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "z") act.undo();
-    else if (k === "Escape") S.sel = -1;
+    else if (k === "Escape") { if (S.sel >= 0) S.sel = -1; else act.full(false); }
     else if (k === "Enter" || k === "ArrowRight") act.next();
     else if (k === "ArrowLeft") act.prev();
+    else if (k === "f" || k === "F") act.full();
     else if (/^[1-9]$/.test(k) && +k <= S.allowed.length) {
       S.cls = S.allowed[+k - 1];
       if (S.sel >= 0 && S.boxes[S.sel].c !== S.cls) { push(); S.boxes[S.sel].c = S.cls; }
@@ -205,13 +222,19 @@ function build(parent) {
     render(S);
   });
   new ResizeObserver(() => S.data && render(S)).observe(S.svg);
+  // sortie du plein écran du navigateur (Échap) : on quitte aussi le mode « full »
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement && root.classList.contains("full")) root.classList.remove("full");
+    root.focus({ preventScroll: true });
+    render(S);
+  });
   return root;
 }
 
 function render(S) {
   const { W, H, names, colors, preds } = S.data;
-  const r = S.svg.getBoundingClientRect();
-  const k = r.width ? W / r.width : 1;                      // unités image par pixel écran
+  const m = S.svg.getScreenCTM();
+  const k = m && m.a ? 1 / m.a : 1;                         // unités image par pixel écran
   const fs = 13 * k, hs = 9 * k;
   const col = (c) => colors[c] ?? "#ffffff";
 
