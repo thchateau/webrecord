@@ -237,12 +237,15 @@ défaut) permet de modifier les annotations à la souris :
 | glisser une poignée | redimensionner la boîte sélectionnée |
 | clic sur un pointillé du modèle | l'ajouter comme boîte, avec la classe prédite |
 | Suppr | supprimer la boîte sélectionnée |
-| 1 à 9, ou la liste « Classe » | changer la classe |
+| 1 à 9, ou la liste « Classe » | changer la classe (parmi celles proposées) |
 | Ctrl+Z, Échap | annuler, désélectionner |
-| Entrée ou « Enregistrer ▶ » | enregistrer, puis image suivante |
+| → ou Entrée, ← (ou ◀ ▶) | enregistrer, puis image suivante / précédente |
 
-Rien n'est écrit avant « Enregistrer ». Changer d'image sans enregistrer
-abandonne les modifications ; la barre d'outils signale celles en attente.
+Les modifications sont enregistrées avec « Enregistrer », et d'office quand
+on change d'image (◀ ▶, flèches, boutons « précédente / suivante », numéro de
+l'image). Elles sont perdues si l'on quitte l'éditeur (interrupteur, autre
+split, page rechargée) sans changer d'image ; la barre d'outils signale
+celles en attente.
 
 L'enregistrement :
 
@@ -257,8 +260,29 @@ Les corrections ne portent que sur les fichiers YOLO :
 
 - relancer `prepare_extend.py` les écrase. Pour beaucoup de corrections,
   mieux vaut les faire dans CVAT, qui reste la référence ;
-- les étiquettes de `data/merged_yolo` sont des copies : relancer
-  `merge_datasets.py` après avoir corrigé `extend_yolo`.
+- sur hpc2, l'entraînement lit `~/data/extend_yolo` et `~/data/rdd_yolo` :
+  y recopier les étiquettes corrigées (`rsync -a data/extend_yolo/labels/
+  hpc2:data/extend_yolo/labels/`, de même pour rdd_yolo).
+
+#### Corriger le dataset regroupé
+
+```bash
+../recalage/.venv/bin/streamlit run view_dataset.py -- --data data/merged_yolo/merged.yaml
+```
+
+- chaque split montre toutes ses images (extend_model et RDD ; le yaml, lui,
+  ne valide que sur extend_model), avec un filtre « Provenance » ;
+- l'éditeur ne propose que les classes annotées par la source de l'image :
+  les 9 pour extend_model, plus `fissure_?` en train ; les 4 communes pour
+  RDD (fissures longitudinale et transversale, faiencage, nid_de_poule) ;
+- une correction est écrite dans `merged_yolo` **et** dans le dataset source
+  (`extend_yolo` ou `rdd_yolo`, classes reconverties : nid_de_poule → D40…),
+  journal `corrections.jsonl` à la racine de la source. Un nouveau
+  regroupement redonne donc les mêmes étiquettes.
+
+Les dossiers sources sont lus dans `sources.json` (`roots`, `to_merged`),
+écrit par `merge_datasets.py` depuis cette version : relancer le regroupement
+si le visualiseur ne propose pas le filtre « Provenance ».
 
 Le visualiseur lit aussi les splits donnés par une liste d'images (`.txt`),
 comme `merged.yaml`.

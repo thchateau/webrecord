@@ -1,13 +1,16 @@
 // Éditeur de boîtes englobantes pour view_dataset.py (composant Streamlit v2).
 //
-// data = {rev, src, W, H, names: [..], colors: ["#rrggbb", ..],
+// data = {rev, ctx, src, W, H, names: [..], colors: ["#rrggbb", ..],
+//         allowed: [classes proposées, dans l'ordre des touches 1–9],
 //         boxes: [[classe, cx, cy, w, h], ..]            (YOLO, relatif 0–1)
 //         preds: [[classe | -1, x1, y1, x2, y2, score, nom], ..]   (relatif 0–1)}
-// Déclenche "save" = {rev, next, boxes: [[classe, cx, cy, w, h], ..]}.
+// Déclenche "save" = {rev, ctx, nav (-1, 0, 1), auto, boxes: [[classe, cx, cy, w, h], ..]}.
+// ctx (image éditée) est renvoyé tel quel : Python enregistre la bonne image.
 //
 // Le composant reste monté d'une image à l'autre (clé fixe) : l'état est gardé
 // sur l'élément racine et remis à zéro quand data.rev change (autre image,
-// ou fichier réenregistré).
+// ou fichier réenregistré). Si les boîtes de l'image quittée avaient changé,
+// elles sont envoyées d'abord (auto: true) : changer d'image enregistre.
 
 const HANDLES = { nw: "nwse", se: "nwse", ne: "nesw", sw: "nesw", n: "ns", s: "ns", e: "ew", w: "ew" };
 const MIN_PX = 3;                       // côté minimal d'une boîte, en pixels de l'image affichée
@@ -20,7 +23,9 @@ export default function (component) {
   S.send = setTriggerValue;
   S.data = data;
   if (S.rev !== data.rev) {
+    if (S.rev !== null && JSON.stringify(S.boxes) !== S.orig) S.save(0, true);
     S.rev = data.rev;
+    S.ctx = data.ctx;
     S.boxes = (data.boxes || []).map(([c, cx, cy, w, h]) => ({ c, x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 }));
     S.orig = JSON.stringify(S.boxes);
     S.undo = [];
@@ -29,8 +34,9 @@ export default function (component) {
     S.img.setAttribute("href", data.src);
     for (const el of [S.img]) { el.setAttribute("width", data.W); el.setAttribute("height", data.H); }
     S.svg.setAttribute("viewBox", `0 0 ${data.W} ${data.H}`);
-    S.selCls.innerHTML = data.names.map((n, i) => `<option value="${i}">${i + 1} · ${esc(n)}</option>`).join("");
-    if (S.cls >= data.names.length) S.cls = 0;
+    S.allowed = data.allowed ?? data.names.map((n, i) => i);
+    S.selCls.innerHTML = S.allowed.map((c, i) => `<option value="${c}">${i + 1} · ${esc(data.names[c] ?? c)}</option>`).join("");
+    if (!S.allowed.includes(S.cls)) S.cls = S.allowed[0] ?? 0;
   }
   render(S);
 }
@@ -51,6 +57,8 @@ function build(parent) {
       <button data-a="reset">Revenir au fichier</button>
       <span class="st"></span>
       <span class="sp"></span>
+      <button data-a="prev" title="← : enregistrer et image précédente">◀</button>
+      <button data-a="next" title="→ : enregistrer et image suivante">▶</button>
       <button data-a="save" class="pri">Enregistrer</button>
       <button data-a="savenext" class="pri" title="Entrée">Enregistrer ▶</button>
     </div>
@@ -61,13 +69,13 @@ function build(parent) {
     <div class="help">Glisser sur le fond : nouvelle boîte · glisser une boîte : la déplacer ·
       poignées : redimensionner · clic sur un pointillé du modèle : l'ajouter comme boîte ·
       Suppr : supprimer · 1–9 : classe · Ctrl+Z : annuler · Échap : désélectionner ·
-      Entrée : enregistrer et passer à l'image suivante</div>`;
+      ← → ou Entrée : changer d'image (les modifications sont enregistrées d'office)</div>`;
   parent.appendChild(root);
   const S = {
     root, svg: root.querySelector("svg"), img: root.querySelector("image"),
     gp: root.querySelector("g.pr"), gb: root.querySelector("g.bx"),
     selCls: root.querySelector("select.cls"), status: root.querySelector(".st"),
-    boxes: [], undo: [], sel: -1, cls: 0, drag: null, rev: null,
+    boxes: [], undo: [], sel: -1, cls: 0, drag: null, rev: null, ctx: null, allowed: [],
   };
   root.__s = S;
 
@@ -80,21 +88,26 @@ function build(parent) {
   };
   const tiny = (b, r) => Math.abs(b.x2 - b.x1) * r.width < MIN_PX || Math.abs(b.y2 - b.y1) * r.height < MIN_PX;
 
+  // nav : -1 / 1 = passer à l'image précédente / suivante après l'enregistrement
+  S.save = (nav = 0, auto = false) => {
+    S.send("save", {
+      rev: S.rev, ctx: S.ctx, nav, auto,
+      boxes: S.boxes.map((b) => {
+        const x1 = clamp(Math.min(b.x1, b.x2)), x2 = clamp(Math.max(b.x1, b.x2));
+        const y1 = clamp(Math.min(b.y1, b.y2)), y2 = clamp(Math.max(b.y1, b.y2));
+        return [b.c, (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1];
+      }),
+    });
+    S.orig = snapshot();                                    // envoyé : plus rien à enregistrer d'office
+  };
   const act = {
     del() { if (S.sel >= 0) { push(); S.boxes.splice(S.sel, 1); S.sel = -1; } },
     undo() { if (S.undo.length) { S.boxes = JSON.parse(S.undo.pop()); S.sel = -1; } },
     reset() { if (snapshot() !== S.orig) { push(); S.boxes = JSON.parse(S.orig); S.sel = -1; } },
-    save(next = false) {
-      S.send("save", {
-        rev: S.rev, next,
-        boxes: S.boxes.map((b) => {
-          const x1 = clamp(Math.min(b.x1, b.x2)), x2 = clamp(Math.max(b.x1, b.x2));
-          const y1 = clamp(Math.min(b.y1, b.y2)), y2 = clamp(Math.max(b.y1, b.y2));
-          return [b.c, (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1];
-        }),
-      });
-    },
-    savenext() { act.save(true); },
+    save() { S.save(0); },
+    savenext() { S.save(1); },
+    next() { S.save(1); },
+    prev() { S.save(-1); },
   };
   root.querySelector(".bar").addEventListener("click", (e) => {
     const a = e.target.closest("button")?.dataset.a;
@@ -120,7 +133,7 @@ function build(parent) {
     } else if (role === "p") {
       const [c, x1, y1, x2, y2] = S.data.preds[+t.dataset.j];
       push(snap);
-      S.boxes.push({ c: c >= 0 ? c : S.cls, x1, y1, x2, y2 });
+      S.boxes.push({ c: S.allowed.includes(c) ? c : S.cls, x1, y1, x2, y2 });   // classe non annotée par la source : classe courante
       S.sel = S.boxes.length - 1;
       S.cls = S.boxes[S.sel].c;
       S.drag = null;
@@ -182,9 +195,10 @@ function build(parent) {
     if (k === "Delete" || k === "Backspace") act.del();
     else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "z") act.undo();
     else if (k === "Escape") S.sel = -1;
-    else if (k === "Enter") act.savenext();
-    else if (/^[1-9]$/.test(k) && +k <= S.data.names.length) {
-      S.cls = +k - 1;
+    else if (k === "Enter" || k === "ArrowRight") act.next();
+    else if (k === "ArrowLeft") act.prev();
+    else if (/^[1-9]$/.test(k) && +k <= S.allowed.length) {
+      S.cls = S.allowed[+k - 1];
       if (S.sel >= 0 && S.boxes[S.sel].c !== S.cls) { push(); S.boxes[S.sel].c = S.cls; }
     } else return;
     e.preventDefault();

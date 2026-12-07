@@ -106,8 +106,10 @@ def main() -> None:
 
     for (prefix, split), files in lists.items():
         (a.out / f"{split}_{prefix}.txt").write_text("\n".join(files) + "\n")
-    (a.out / "sources.json").write_text(json.dumps(
-        {"names": NAMES, "annotated": {p: s[2] for p, s in SOURCES.items()}}, indent=2, ensure_ascii=False))
+    (a.out / "sources.json").write_text(json.dumps(          # roots / to_merged : édition (view_dataset.py)
+        {"names": NAMES, "annotated": {p: s[2] for p, s in SOURCES.items()},
+         "roots": {p: str(r.resolve()) for p, r in roots.items()},
+         "to_merged": {p: s[1] for p, s in SOURCES.items()}}, indent=2, ensure_ascii=False))
 
     names = ("names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(NAMES))
              + "# étiquettes au-delà des classes : l'une des classes listées (train.py → merged_training.py)\n"

@@ -2,6 +2,7 @@
 
     ../recalage/.venv/bin/streamlit run view_dataset.py
     ../recalage/.venv/bin/streamlit run view_dataset.py -- --data data/rdd_yolo/rdd.yaml
+    ../recalage/.venv/bin/streamlit run view_dataset.py -- --data data/merged_yolo/merged.yaml
 
 Onglets :
 - Statistiques : images, images vides, boîtes par classe, tailles des boîtes ;
@@ -11,7 +12,14 @@ Onglets :
   détections d'un modèle de ../recalage/models/ (pointillés), pour repérer les
   dégradations non annotées ou les annotations douteuses. Les boîtes s'y
   modifient à la souris (ajout, suppression, déplacement, redimensionnement,
-  classe) ; voir save_labels pour ce qui est écrit.
+  classe) ; voir save_labels pour ce qui est écrit. Elles sont enregistrées
+  avec « Enregistrer », et d'office quand on change d'image.
+
+Dataset regroupé (merge_datasets.py, avec un sources.json) : toutes les
+images de chaque split, filtrables par provenance (ext, rdd) ; l'éditeur ne
+propose que les classes annotées par la source de l'image, et une correction
+est écrite dans le dataset regroupé et dans le dataset source (classes
+reconverties), pour qu'un nouveau regroupement la garde.
 
 Lancer avec l'environnement de recalage (Streamlit, ONNX Runtime) : rien à
 installer dans celui de degradations.
@@ -44,7 +52,7 @@ args, _ = ap.parse_known_args()
 
 
 # ---------------------------------------------------------------- données
-def read_yaml(path: Path) -> tuple[Path, dict[str, str], dict[int, str]]:
+def read_yaml(path: Path) -> tuple[Path, dict[str, str], dict[int, str], dict[int, list[int]]]:
     """Lecture minimale du yaml Ultralytics : path, splits, names (sans dépendance).
 
     Les étiquettes `ambiguous` (ex. 9: [0, 8], fissure d'orientation inconnue)
@@ -76,7 +84,38 @@ def read_yaml(path: Path) -> tuple[Path, dict[str, str], dict[int, str]]:
         cn = [names.get(c, str(c)) for c in cands]
         pre = os.path.commonprefix(cn)
         names[k] = f"{pre}?" if len(pre) >= 3 else "/".join(cn)
-    return root, splits, names
+    return root, splits, names, amb
+
+
+def source_of(name: str) -> str | None:
+    """Provenance d'une image d'un dataset regroupé : `rdd__x.jpg` → rdd."""
+    return name.split("__", 1)[0] if "__" in name else None
+
+
+def read_sources(root: Path) -> dict[str, dict] | None:
+    """Sources d'un dataset regroupé (sources.json de merge_datasets.py) :
+    {préfixe: {root, annotated, to_merged (classe source → regroupée, ou None : identique)}}."""
+    f = root / "sources.json"
+    if not f.exists():
+        return None
+    j = json.loads(f.read_text())
+    if "roots" not in j:                                    # ancien sources.json : relancer merge_datasets.py
+        return None
+    return {p: {"root": Path(j["roots"][p]), "annotated": set(ann),
+                "to_merged": {int(k): v for k, v in m.items()} if (m := j["to_merged"].get(p)) else None}
+            for p, ann in j["annotated"].items()}
+
+
+def allowed_classes(names: dict, amb: dict, sources: dict | None, src: str | None, split: str) -> list[int]:
+    """Classes proposées à l'édition : celles que la source de l'image annote ; les étiquettes
+    ambiguës en train seulement (prepare_extend.py les écarte de val/test), et pas pour une
+    source dont les classes sont converties (RDD n'a pas d'étiquette « fissure d'orientation inconnue »)."""
+    cls = [k for k in sorted(names) if k not in amb]
+    amb_ok = split == "train"
+    if sources and src in sources:
+        cls = [k for k in cls if k in sources[src]["annotated"]]
+        amb_ok = amb_ok and sources[src]["to_merged"] is None
+    return cls + (sorted(amb) if amb_ok else [])
 
 
 def label_path(img: Path) -> Path:
@@ -136,16 +175,30 @@ def apply_edits(images: pd.DataFrame, boxes: pd.DataFrame, edits: dict) -> tuple
     return images, boxes
 
 
-def save_labels(root: Path, yaml_path: Path, split: str, img: Path, boxes: list) -> list | None:
+def write_labels(lab: Path, rows: list) -> None:
+    """Écriture atomique (fichier temporaire puis renommage), et suppression du cache Ultralytics
+    `labels/<split>.cache` : il n'est invalidé que si la taille totale des fichiers change, ce qu'un
+    simple redimensionnement peut ne pas faire."""
+    lab.parent.mkdir(parents=True, exist_ok=True)
+    tmp = lab.with_name(lab.name + ".tmp")
+    tmp.write_text("".join(f"{c} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}\n" for c, cx, cy, w, h in rows))
+    os.replace(tmp, lab)
+    lab.parent.with_suffix(".cache").unlink(missing_ok=True)
+
+
+def save_labels(root: Path, yaml_path: Path, split: str, img: Path, boxes: list,
+                sources: dict | None = None) -> list | None:
     """Réécrit l'étiquette YOLO de `img`. Renvoie les boîtes écrites, ou None si rien n'a changé.
 
-    - écriture atomique (fichier temporaire puis renommage) ;
-    - journal `corrections.jsonl` à la racine du dataset : une ligne par
-      enregistrement, avec les étiquettes avant et après (la première ligne
-      d'une image garde donc l'original) ;
-    - suppression du cache Ultralytics `labels/<split>.cache` : il n'est
-      invalidé que si la taille totale des fichiers change, ce qu'un simple
-      redimensionnement peut ne pas faire."""
+    Dataset regroupé : l'étiquette est aussi réécrite dans le dataset source
+    (`<root source>/labels/<split>/<nom sans préfixe>.txt`), classes reconverties
+    (RDD : 0 → D00, 8 → D10…) ; les lignes source d'une classe non reprise dans
+    le regroupement sont gardées telles quelles.
+
+    Journal `corrections.jsonl` à la racine du dataset source (celle du dataset
+    regroupé est effacée à chaque regroupement) : une ligne par enregistrement,
+    avec les étiquettes avant et après (la première ligne d'une image garde donc
+    l'original)."""
     lab = label_path(img)
     rows = [(int(c), *(round(min(1.0, max(0.0, v)), 6) for v in (cx, cy, w, h))) for c, cx, cy, w, h in boxes]
     rows = [r for r in rows if r[3] > 0 and r[4] > 0]
@@ -153,15 +206,30 @@ def save_labels(root: Path, yaml_path: Path, split: str, img: Path, boxes: list)
     if lab.exists() and len(before) == len(rows) and all(
             a[0] == b[0] and np.allclose(a[1:], b[1:], atol=1e-6) for a, b in zip(before, rows)):
         return None
-    lab.parent.mkdir(parents=True, exist_ok=True)
-    tmp = lab.with_name(lab.name + ".tmp")
-    tmp.write_text("".join(f"{c} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}\n" for c, cx, cy, w, h in rows))
-    os.replace(tmp, lab)
-    lab.parent.with_suffix(".cache").unlink(missing_ok=True)
-    with open(root / "corrections.jsonl", "a") as f:
-        f.write(json.dumps({"date": time.strftime("%Y-%m-%dT%H:%M:%S"), "dataset": str(yaml_path), "split": split,
-                            "image": str(img), "label": str(lab), "before": before if lab.exists() else None,
-                            "after": rows}, ensure_ascii=False) + "\n")
+    entry = {"date": time.strftime("%Y-%m-%dT%H:%M:%S"), "dataset": str(yaml_path), "split": split,
+             "image": str(img), "label": str(lab), "before": before if lab.exists() else None, "after": rows}
+    journal = root
+    src = source_of(img.name)
+    if sources and src in sources:
+        s = sources[src]
+        src_lab = s["root"] / "labels" / split / f"{Path(img.name.split('__', 1)[1]).stem}.txt"
+        src_before = read_labels(src_lab)
+        to_m = s["to_merged"]
+        if to_m is None:
+            src_rows = rows
+        else:
+            inv = {v: k for k, v in to_m.items()}
+            bad = sorted({r[0] for r in rows if r[0] not in inv})
+            if bad:
+                raise ValueError(f"classe(s) {bad} absente(s) de la source {src} : rien n'est enregistré")
+            src_rows = [r for r in src_before if r[0] not in to_m] + [(inv[r[0]], *r[1:]) for r in rows]
+        write_labels(src_lab, src_rows)
+        entry.update(source=src, source_label=str(src_lab),
+                     source_before=src_before if src_lab.exists() else None, source_after=src_rows)
+        journal = s["root"]
+    write_labels(lab, rows)
+    with open(journal / "corrections.jsonl", "a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return rows
 
 
@@ -289,13 +357,26 @@ yaml_path = Path(st.sidebar.text_input("Fichier dataset (.yaml)", str(args.data)
 if not yaml_path.exists():
     st.error(f"Introuvable : {yaml_path}")
     st.stop()
-root, splits, names = read_yaml(yaml_path)
+root, splits, names, amb = read_yaml(yaml_path)
+sources = read_sources(root)
 colors = palette(names)
 split = st.sidebar.radio("Split", list(splits), horizontal=True, index=list(splits).index("val") if "val" in splits else 0)
-edits = st.session_state.setdefault("edits", {}).setdefault(f"{yaml_path.resolve()}|{split}", {})
-images, boxes = apply_edits(*load_split(str(root), splits[split], yaml_path.stat().st_mtime), edits)
+
+
+def edits_of(sp: str) -> dict:
+    return st.session_state.setdefault("edits", {}).setdefault(f"{yaml_path.resolve()}|{sp}", {})
+
+
+edits = edits_of(split)
+# dataset regroupé : toutes les images du split (le yaml ne valide que sur extend_model)
+spec = f"images/{split}" if sources and (root / "images" / split).is_dir() else splits[split]
+images, boxes = apply_edits(*load_split(str(root), spec, yaml_path.stat().st_mtime), edits)
+images["source"] = images.image.map(source_of)
 
 st.sidebar.markdown("**Filtres**")
+SRC_LABEL = {"ext": "extend_model", "rdd": "RDD2022"}
+src_sel = (st.sidebar.multiselect("Provenance", list(sources), format_func=lambda p: SRC_LABEL.get(p, p),
+                                  help="vide : toutes") if sources else [])
 cls_sel = st.sidebar.multiselect("Images contenant", list(names), format_func=names.get,
                                  help="vide : toutes les images")
 contenu = st.sidebar.radio("Contenu", ["toutes", "avec boîtes", "sans boîte", "boîtes suspectes"],
@@ -307,6 +388,8 @@ order = st.sidebar.selectbox("Ordre", ["nom", "aléatoire", "plus de boîtes d'a
 seed = st.sidebar.number_input("Graine (ordre aléatoire)", 0, 10_000, 0) if order == "aléatoire" else 0
 
 sel = images[(images.n_boxes >= nmin) & (images.n_boxes <= nmax)]
+if src_sel:
+    sel = sel[sel.source.isin(src_sel)]
 if cls_sel:
     sel = sel[sel.image.isin(boxes.loc[boxes.cls.isin(cls_sel), "image"])]
 if contenu == "avec boîtes":
@@ -383,7 +466,7 @@ with tab_img:
     else:
         if "idx" not in st.session_state:
             st.session_state.idx = 0
-        if (done := st.session_state.pop("advance_from", None)) is not None:   # « Enregistrer ▶ »
+        if (done := st.session_state.pop("advance_from", None)) is not None:   # « Enregistrer ▶ », →
             pos = np.flatnonzero(sel.image.to_numpy() == done)
             # l'image est encore dans la sélection : la suivante ; sinon la suivante a pris sa place
             if len(pos):
@@ -418,24 +501,44 @@ with tab_img:
                    *(float(v) for v in (x1 / full[0], y1 / full[1], x2 / full[0], y2 / full[1], s)),
                    (pred_names or {}).get(int(c), str(int(c)))]
                   for x1, y1, x2, y2, s, c in (preds if preds is not None else [])]
+            src_img = source_of(r.image)
+            allowed = allowed_classes(names, amb, sources, src_img, split)
+            ctx = {"yaml": str(yaml_path), "split": split, "img": r.path}
             rev = f"{yaml_path}|{split}|{r.image}|{st.session_state.get('n_saves', 0)}"
             res = bbox_editor()(
                 key="bbox_editor", on_save_change=lambda: None,
-                data={"rev": rev, "src": src, "W": w_, "H": h_, "preds": pr,
+                data={"rev": rev, "ctx": ctx, "src": src, "W": w_, "H": h_, "preds": pr, "allowed": allowed,
                       "names": [names.get(k, str(k)) for k in range(max(names) + 1)], "colors": hexcol,
                       "boxes": bx[["cls", "cx", "cy", "w", "h"]].astype(float).values.tolist()})
             ev = res.get("save") if hasattr(res, "get") else getattr(res, "save", None)
-            if ev and ev.get("rev") == rev:
-                written = save_labels(root, yaml_path, split, Path(r.path), ev["boxes"])
+            # ev["ctx"] : l'image éditée, qui n'est plus forcément celle affichée (enregistrement
+            # d'office quand on change d'image par les boutons ou le numéro)
+            if ev and ev.get("ctx", {}).get("yaml") == str(yaml_path):
+                ec = ev["ctx"]
+                ep = Path(ec["img"])
+                try:
+                    written = save_labels(root, yaml_path, ec["split"], ep, ev["boxes"], sources)
+                except ValueError as e:
+                    written = None
+                    st.error(f"{ep.name} : {e}")
                 if written is not None:
-                    edits[r.image] = [tuple(b) for b in written]
+                    edits_of(ec["split"])[ep.name] = [tuple(b) for b in written]
                     st.session_state.n_saves = st.session_state.get("n_saves", 0) + 1
-                    st.toast(f"{r.image} : {len(written)} boîte(s) enregistrée(s)")
-                else:
-                    st.toast(f"{r.image} : aucune modification")
-                if ev.get("next"):
-                    st.session_state.advance_from = r.image
-                st.rerun()
+                    st.toast(f"{ep.name} : {len(written)} boîte(s) enregistrée(s)"
+                             + (f" (aussi dans {SRC_LABEL.get(source_of(ep.name), '')})"
+                                if sources and source_of(ep.name) in sources else ""))
+                elif not ev.get("nav") and not ev.get("auto"):
+                    st.toast(f"{ep.name} : aucune modification")
+                nav = ev.get("nav", 0)
+                if nav > 0:
+                    st.session_state.advance_from = ep.name
+                elif nav < 0:
+                    st.session_state.idx = max(0, st.session_state.idx - 1)
+                if written is not None or nav:
+                    st.rerun()
+            if sources:
+                st.caption(f"Provenance : **{SRC_LABEL.get(src_img, src_img)}** · classes proposées : "
+                           + ", ".join(names[k] for k in allowed))
             st.caption(f"{r.image} · {full[0]}×{full[1]} · traits pleins : annotations"
                        + (" · pointillés : modèle" if preds is not None else ""))
         else:
