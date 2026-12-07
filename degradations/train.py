@@ -4,6 +4,7 @@
     python train.py --model yolo26n.pt --batch 32
     python train.py --fraction 0.05 --epochs 2       # essai rapide
     python train.py --resume runs/rdd/yolo26s/weights/last.pt
+    python train.py --model yolo26x.pt --imgsz 1024 --batch 8 --device 0   # GPU NVIDIA (hpc2/train.slurm)
 
 Les augmentations sont dans hyp.yaml. À la fin, le meilleur modèle est exporté
 en ONNX (voir export_onnx.py).
@@ -77,12 +78,12 @@ def main() -> None:
 
     best = Path(model.trainer.best)
     print(f"\nMeilleur modèle : {best}")
-    metrics = YOLO(str(best)).val(data=str(a.data), imgsz=a.imgsz, device=device, plots=False)
+    metrics = YOLO(str(best)).val(data=str(a.data), imgsz=a.imgsz, batch=a.batch, device=device, plots=False)
     print(f"Validation : mAP50 = {metrics.box.map50:.3f} · mAP50-95 = {metrics.box.map:.3f}")
     for j, c in enumerate(metrics.box.ap_class_index):
         print(f"  {metrics.names[int(c)]}: AP50 = {metrics.box.ap50[j]:.3f}")
     for extra in sorted(a.data.parent.glob(f"{a.data.stem}_val_*.yaml")):   # ex. merged_val_rdd.yaml
-        m = YOLO(str(best)).val(data=str(extra), imgsz=a.imgsz, device=device, plots=False)
+        m = YOLO(str(best)).val(data=str(extra), imgsz=a.imgsz, batch=a.batch, device=device, plots=False)
         print(f"{extra.stem} : mAP50 = {m.box.map50:.3f} · mAP50-95 = {m.box.map:.3f}")
         for j, c in enumerate(m.box.ap_class_index):
             print(f"  {m.names[int(c)]}: AP50 = {m.box.ap50[j]:.3f}")

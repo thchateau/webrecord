@@ -9,7 +9,9 @@ Onglets :
   boîtes suspectes (très petites ou très grandes) ;
 - Image : une image en grand, la liste de ses boîtes et, au choix, les
   détections d'un modèle de ../recalage/models/ (pointillés), pour repérer les
-  dégradations non annotées ou les annotations douteuses.
+  dégradations non annotées ou les annotations douteuses. Les boîtes s'y
+  modifient à la souris (ajout, suppression, déplacement, redimensionnement,
+  classe) ; voir save_labels pour ce qui est écrit.
 
 Lancer avec l'environnement de recalage (Streamlit, ONNX Runtime) : rien à
 installer dans celui de degradations.
@@ -17,9 +19,13 @@ installer dans celui de degradations.
 from __future__ import annotations
 
 import argparse
+import base64
 import colorsys
-import random
+import io
+import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -39,56 +45,124 @@ args, _ = ap.parse_known_args()
 
 # ---------------------------------------------------------------- données
 def read_yaml(path: Path) -> tuple[Path, dict[str, str], dict[int, str]]:
-    """Lecture minimale du yaml Ultralytics : path, splits, names (sans dépendance)."""
-    root, splits, names, in_names = path.parent, {}, {}, False
+    """Lecture minimale du yaml Ultralytics : path, splits, names (sans dépendance).
+
+    Les étiquettes `ambiguous` (ex. 9: [0, 8], fissure d'orientation inconnue)
+    sont ajoutées aux noms : « fissure_? »."""
+    root, splits, names, block, amb = path.parent, {}, {}, None, {}
     for line in path.read_text().splitlines():
         s = line.split("#")[0].rstrip()
         if not s:
             continue
-        if in_names and line.startswith((" ", "\t")):
+        if block and line.startswith((" ", "\t")):
             k, v = s.strip().split(":", 1)
-            names[int(k)] = v.strip().strip("'\"")
+            if block == "names":
+                names[int(k)] = v.strip().strip("'\"")
+            else:
+                amb[int(k)] = [int(c) for c in v.strip().strip("[]").split(",")]
             continue
-        in_names = False
+        block = None
         k, _, v = s.partition(":")
         k, v = k.strip(), v.strip()
         if k == "path":
             root = Path(v) if Path(v).is_absolute() else path.parent / v
         elif k in ("train", "val", "test") and v:
             splits[k] = v
-        elif k == "names":
-            in_names = not v
-            if v.startswith("["):
+        elif k in ("names", "ambiguous"):
+            block = None if v else k
+            if k == "names" and v.startswith("["):
                 names = {i: n.strip().strip("'\"") for i, n in enumerate(v.strip("[]").split(","))}
+    for k, cands in amb.items():
+        cn = [names.get(c, str(c)) for c in cands]
+        pre = os.path.commonprefix(cn)
+        names[k] = f"{pre}?" if len(pre) >= 3 else "/".join(cn)
     return root, splits, names
 
 
-@st.cache_data(show_spinner="Lecture des étiquettes…")
-def load_split(root: str, images_dir: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(images, boîtes) d'un split. Boîtes en coordonnées relatives (cx, cy, w, h)."""
-    idir = Path(root) / images_dir
-    parts = list(idir.parts)                       # règle Ultralytics : …/images/… → …/labels/…
+def label_path(img: Path) -> Path:
+    """Règle Ultralytics : …/images/…/x.jpg → …/labels/…/x.txt."""
+    parts = list(img.parts)
     if "images" in parts:
         parts[len(parts) - 1 - parts[::-1].index("images")] = "labels"
-    ldir = Path(*parts)
-    imgs, rows = [], []
-    for f in sorted(p for p in idir.iterdir() if p.suffix.lower() in IMG_EXT):
-        lab = ldir / f"{f.stem}.txt"
-        n = 0
-        if lab.exists():
-            for line in lab.read_text().splitlines():
-                parts = line.split()
-                if len(parts) >= 5:
-                    c, cx, cy, w, h = int(parts[0]), *map(float, parts[1:5])
-                    rows.append((f.name, c, cx, cy, w, h))
-                    n += 1
-        imgs.append((f.name, str(f), lab.exists(), n))
-    images = pd.DataFrame(imgs, columns=["image", "path", "has_label", "n_boxes"])
+    return Path(*parts).with_suffix(".txt")
+
+
+def read_labels(lab: Path) -> list[tuple[int, float, float, float, float]]:
+    rows = []
+    for line in (lab.read_text().splitlines() if lab.exists() else []):
+        p = line.split()
+        if len(p) >= 5:
+            rows.append((int(p[0]), *map(float, p[1:5])))
+    return rows
+
+
+def boxes_frame(rows: list[tuple]) -> pd.DataFrame:
     boxes = pd.DataFrame(rows, columns=["image", "cls", "cx", "cy", "w", "h"])
     boxes["area"] = boxes.w * boxes.h
     boxes["suspect"] = np.where(boxes.area < SMALL, "très petite",
                                 np.where(boxes.area > LARGE, "très grande", ""))
+    return boxes
+
+
+@st.cache_data(show_spinner="Lecture des étiquettes…")
+def load_split(root: str, spec: str, stamp: float = 0.0) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(images, boîtes) d'un split : dossier d'images ou liste .txt (chemins relatifs à la liste).
+    Boîtes en coordonnées relatives (cx, cy, w, h). `stamp` (date du yaml, réécrit par
+    prepare_extend.py et merge_datasets.py) fait relire les étiquettes régénérées."""
+    src = Path(root) / spec
+    if src.suffix == ".txt":
+        files = [Path(os.path.normpath(src.parent / l.strip())) for l in src.read_text().splitlines() if l.strip()]
+    else:
+        files = sorted(p for p in src.iterdir() if p.suffix.lower() in IMG_EXT)
+    imgs, rows = [], []
+    for f in files:
+        lab = label_path(f)
+        r = read_labels(lab)
+        rows += [(f.name, *b) for b in r]
+        imgs.append((f.name, str(f), lab.exists(), len(r)))
+    return pd.DataFrame(imgs, columns=["image", "path", "has_label", "n_boxes"]), boxes_frame(rows)
+
+
+def apply_edits(images: pd.DataFrame, boxes: pd.DataFrame, edits: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Reporte les étiquettes enregistrées depuis le chargement (sans relire tout le split)."""
+    if not edits:
+        return images, boxes
+    boxes = pd.concat([boxes[~boxes.image.isin(edits)],
+                       boxes_frame([(im, *b) for im, bs in edits.items() for b in bs])], ignore_index=True)
+    images = images.copy()
+    m = images.image.isin(edits)
+    images.loc[m, "n_boxes"] = images.loc[m, "image"].map(lambda i: len(edits[i]))
+    images.loc[m, "has_label"] = True
     return images, boxes
+
+
+def save_labels(root: Path, yaml_path: Path, split: str, img: Path, boxes: list) -> list | None:
+    """Réécrit l'étiquette YOLO de `img`. Renvoie les boîtes écrites, ou None si rien n'a changé.
+
+    - écriture atomique (fichier temporaire puis renommage) ;
+    - journal `corrections.jsonl` à la racine du dataset : une ligne par
+      enregistrement, avec les étiquettes avant et après (la première ligne
+      d'une image garde donc l'original) ;
+    - suppression du cache Ultralytics `labels/<split>.cache` : il n'est
+      invalidé que si la taille totale des fichiers change, ce qu'un simple
+      redimensionnement peut ne pas faire."""
+    lab = label_path(img)
+    rows = [(int(c), *(round(min(1.0, max(0.0, v)), 6) for v in (cx, cy, w, h))) for c, cx, cy, w, h in boxes]
+    rows = [r for r in rows if r[3] > 0 and r[4] > 0]
+    before = read_labels(lab)
+    if lab.exists() and len(before) == len(rows) and all(
+            a[0] == b[0] and np.allclose(a[1:], b[1:], atol=1e-6) for a, b in zip(before, rows)):
+        return None
+    lab.parent.mkdir(parents=True, exist_ok=True)
+    tmp = lab.with_name(lab.name + ".tmp")
+    tmp.write_text("".join(f"{c} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}\n" for c, cx, cy, w, h in rows))
+    os.replace(tmp, lab)
+    lab.parent.with_suffix(".cache").unlink(missing_ok=True)
+    with open(root / "corrections.jsonl", "a") as f:
+        f.write(json.dumps({"date": time.strftime("%Y-%m-%dT%H:%M:%S"), "dataset": str(yaml_path), "split": split,
+                            "image": str(img), "label": str(lab), "before": before if lab.exists() else None,
+                            "after": rows}, ensure_ascii=False) + "\n")
+    return rows
 
 
 def palette(names: dict[int, str]) -> dict[int, tuple[int, int, int]]:
@@ -171,6 +245,37 @@ def thumb(path: str, side: int) -> Image.Image:
     return open_image(path, side)
 
 
+@st.cache_data(max_entries=50, show_spinner=False)
+def data_url(path: str, side: int) -> tuple[str, int, int]:
+    img = open_image(path, side)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=88)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode(), img.width, img.height
+
+
+@st.cache_resource
+def _bbox_editor(js_mtime: float):
+    """Composant d'édition des boîtes (bbox_editor.js), réenregistré seulement si le fichier change."""
+    css = """
+    .bbe { outline: none; font-family: var(--st-font, sans-serif); color: var(--st-text-color, inherit); }
+    .bbe:focus .cv { outline: 2px solid var(--st-primary-color, #ff4b4b); }
+    .bar { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-bottom: .4rem; font-size: .9rem; }
+    .bar button, .bar select { font: inherit; padding: .25rem .6rem; border-radius: .4rem; cursor: pointer;
+      border: 1px solid rgba(128,128,128,.4); background: var(--st-secondary-background-color, #f0f2f6); color: inherit; }
+    .bar .pri { background: var(--st-primary-color, #ff4b4b); color: #fff; border-color: transparent; }
+    .sp { flex: 1; }
+    .st { opacity: .75; } .st.dirty { color: #e67e22; opacity: 1; font-weight: 600; }
+    .cv { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; touch-action: none; }
+    [data-role=b] { cursor: move; } .pred { cursor: copy; }
+    .help { font-size: .78rem; opacity: .65; margin-top: .3rem; }
+    """
+    return st.components.v2.component("bbox_editor", css=css, js=(HERE / "bbox_editor.js").read_text())
+
+
+def bbox_editor():
+    return _bbox_editor((HERE / "bbox_editor.js").stat().st_mtime)
+
+
 @st.cache_resource(show_spinner="Chargement du modèle…")
 def detector(path: str):
     sys.path.insert(0, str(RECALAGE))
@@ -187,7 +292,8 @@ if not yaml_path.exists():
 root, splits, names = read_yaml(yaml_path)
 colors = palette(names)
 split = st.sidebar.radio("Split", list(splits), horizontal=True, index=list(splits).index("val") if "val" in splits else 0)
-images, boxes = load_split(str(root), splits[split])
+edits = st.session_state.setdefault("edits", {}).setdefault(f"{yaml_path.resolve()}|{split}", {})
+images, boxes = apply_edits(*load_split(str(root), splits[split], yaml_path.stat().st_mtime), edits)
 
 st.sidebar.markdown("**Filtres**")
 cls_sel = st.sidebar.multiselect("Images contenant", list(names), format_func=names.get,
@@ -277,6 +383,11 @@ with tab_img:
     else:
         if "idx" not in st.session_state:
             st.session_state.idx = 0
+        if (done := st.session_state.pop("advance_from", None)) is not None:   # « Enregistrer ▶ »
+            pos = np.flatnonzero(sel.image.to_numpy() == done)
+            # l'image est encore dans la sélection : la suivante ; sinon la suivante a pris sa place
+            if len(pos):
+                st.session_state.idx = int(pos[0]) + 1
         st.session_state.idx = min(st.session_state.idx, len(sel) - 1)
         a, b, c, d = st.columns([1, 1, 3, 3])
         if a.button("◀ précédente"):
@@ -298,10 +409,40 @@ with tab_img:
             preds, _ = det.detect(Image.open(r.path), conf=conf)
             pred_names = det.codes
         bx = boxes[boxes.image == r.image]
-        st.image(draw(img, bx, names, colors, show_labels, only, preds, pred_names, img.width / full[0]),
-                 caption=f"{r.image} · {full[0]}×{full[1]} · traits pleins : annotations"
-                         + (" · pointillés : modèle" if preds is not None else ""),
-                 width="stretch")
+        if st.toggle("Éditer les boîtes", value=True,
+                     help="à la souris ; « Enregistrer » réécrit le fichier d'étiquettes (journal corrections.jsonl)"):
+            src, w_, h_ = data_url(r.path, 1600)
+            hexcol = ["#%02x%02x%02x" % colors.get(k, (255, 255, 255)) for k in range(max(names) + 1)]
+            cls_of = {n: k for k, n in names.items()}
+            pr = [[cls_of.get((pred_names or {}).get(int(c), ""), -1),       # types Python : données JSON
+                   *(float(v) for v in (x1 / full[0], y1 / full[1], x2 / full[0], y2 / full[1], s)),
+                   (pred_names or {}).get(int(c), str(int(c)))]
+                  for x1, y1, x2, y2, s, c in (preds if preds is not None else [])]
+            rev = f"{yaml_path}|{split}|{r.image}|{st.session_state.get('n_saves', 0)}"
+            res = bbox_editor()(
+                key="bbox_editor", on_save_change=lambda: None,
+                data={"rev": rev, "src": src, "W": w_, "H": h_, "preds": pr,
+                      "names": [names.get(k, str(k)) for k in range(max(names) + 1)], "colors": hexcol,
+                      "boxes": bx[["cls", "cx", "cy", "w", "h"]].astype(float).values.tolist()})
+            ev = res.get("save") if hasattr(res, "get") else getattr(res, "save", None)
+            if ev and ev.get("rev") == rev:
+                written = save_labels(root, yaml_path, split, Path(r.path), ev["boxes"])
+                if written is not None:
+                    edits[r.image] = [tuple(b) for b in written]
+                    st.session_state.n_saves = st.session_state.get("n_saves", 0) + 1
+                    st.toast(f"{r.image} : {len(written)} boîte(s) enregistrée(s)")
+                else:
+                    st.toast(f"{r.image} : aucune modification")
+                if ev.get("next"):
+                    st.session_state.advance_from = r.image
+                st.rerun()
+            st.caption(f"{r.image} · {full[0]}×{full[1]} · traits pleins : annotations"
+                       + (" · pointillés : modèle" if preds is not None else ""))
+        else:
+            st.image(draw(img, bx, names, colors, show_labels, only, preds, pred_names, img.width / full[0]),
+                     caption=f"{r.image} · {full[0]}×{full[1]} · traits pleins : annotations"
+                             + (" · pointillés : modèle" if preds is not None else ""),
+                     width="stretch")
         if len(bx):
             zb = st.selectbox("Zoom sur une boîte", [None, *range(len(bx))],
                               format_func=lambda i: "aucune" if i is None else
@@ -318,8 +459,8 @@ with tab_img:
                 if k > 1:                                   # agrandi pour l'affichage (pixels visibles)
                     crop = crop.resize((round(crop.width * k), round(crop.height * k)), Image.NEAREST)
                 cb = bx.iloc[[zb]].copy()
-                cb["cx"], cb["cy"] = (b.cx * W - x1) / crop.width, (b.cy * H - y1) / crop.height
-                cb["w"], cb["h"] = b.w * W / crop.width, b.h * H / crop.height
+                cb["cx"], cb["cy"] = (b.cx * W - x1) / native[0], (b.cy * H - y1) / native[1]
+                cb["w"], cb["h"] = b.w * W / native[0], b.h * H / native[1]
                 st.image(draw(crop, cb, names, colors, show_labels),
                          caption=f"zoom : {native[0]}×{native[1]} px autour de la boîte #{zb}")
             st.dataframe(pd.DataFrame({

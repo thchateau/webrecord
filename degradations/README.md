@@ -144,7 +144,7 @@ JPEG ; OpenCV ne lit pas l'AVIF. Le script les réencode en JPEG (qualité 95).
 
 | Classe | Nom | Classes CVAT d'origine |
 |---|---|---|
-| 0 | fissure | Fissure |
+| 0 | fissure_longitudinale | Fissure, attribut `Orientation` = Longitudinale |
 | 1 | reparation | Autre réparation + Découpe |
 | 2 | faiencage | Faïençage |
 | 3 | arrachement | Arrachement superficiel + Arrachement profond |
@@ -152,6 +152,34 @@ JPEG ; OpenCV ne lit pas l'AVIF. Le script les réencode en JPEG (qualité 95).
 | 5 | glacage_ressuage | Glaçage ou Ressuage |
 | 6 | degradation_rive | Dégradation de rive |
 | 7 | nid_de_poule | Nid de poule |
+| 8 | fissure_transversale | Fissure, attribut `Orientation` = Transversale |
+
+Orientation des fissures : l'attribut CVAT `Orientation` est rempli pour 92 %
+des fissures du train (19 788 longitudinales, 9 601 transversales en tout).
+Les autres (« Non renseigné », « Diverse », « Non orienté » : 2 064 boîtes
+du train) reçoivent l'étiquette 9, déclarée dans le yaml :
+
+```yaml
+ambiguous:
+  9: [0, 8]  # fissure_longitudinale ou fissure_transversale
+```
+
+`merged_training.py` (importé par `train.py`) apprend ces boîtes comme des
+fissures, sans pénaliser le choix entre longitudinale et transversale. En
+validation, les 38 fissures d'orientation inconnue sont retirées : les
+métriques d'Ultralytics ne connaissent que les classes 0–8. Le visualiseur
+affiche l'étiquette 9 comme `fissure_?`.
+
+Pour réécrire seulement les étiquettes, sans réextraire les 40 Go d'images
+(≈ 5 min, les attributs sont dans les parquet `data/training`) :
+
+```bash
+.venv/bin/python prepare_extend.py --labels-only --src ".../road-surface-inspection-dataset"
+```
+
+Les modèles extend_model entraînés avant ce découpage (YOLO26s 640 px,
+YOLO26x 1024 px sur hpc2) ont 8 classes avec une seule classe `fissure` ;
+les étiquettes d'avant sont gardées dans `data/extend_yolo_labels_v1/`.
 
 Objets retirés : Emergence, Zone d'émergence dégradée, Orniérage très
 marqué, Pavés dégradés, Reflet météo.
@@ -197,14 +225,54 @@ Une boîte est suspecte si elle couvre moins de 0,05 % ou plus de 50 % de
 l'image. Par exemple, en validation, la moitié des 37 nids de poule sont des
 boîtes de quelques dizaines de pixels.
 
+#### Corriger les boîtes
+
+Dans l'onglet **Image**, l'interrupteur « Éditer les boîtes » (activé par
+défaut) permet de modifier les annotations à la souris :
+
+| Geste | Effet |
+|---|---|
+| glisser sur le fond | nouvelle boîte, de la classe choisie |
+| glisser une boîte | la déplacer |
+| glisser une poignée | redimensionner la boîte sélectionnée |
+| clic sur un pointillé du modèle | l'ajouter comme boîte, avec la classe prédite |
+| Suppr | supprimer la boîte sélectionnée |
+| 1 à 9, ou la liste « Classe » | changer la classe |
+| Ctrl+Z, Échap | annuler, désélectionner |
+| Entrée ou « Enregistrer ▶ » | enregistrer, puis image suivante |
+
+Rien n'est écrit avant « Enregistrer ». Changer d'image sans enregistrer
+abandonne les modifications ; la barre d'outils signale celles en attente.
+
+L'enregistrement :
+
+- réécrit le fichier d'étiquettes YOLO de l'image ;
+- ajoute une ligne à `corrections.jsonl`, à la racine du dataset, avec les
+  boîtes avant et après. La première ligne d'une image garde donc l'original ;
+- supprime le cache `labels/<split>.cache` d'Ultralytics. Celui-ci n'est
+  invalidé que si la taille totale des fichiers change, ce qu'un simple
+  redimensionnement peut ne pas faire.
+
+Les corrections ne portent que sur les fichiers YOLO :
+
+- relancer `prepare_extend.py` les écrase. Pour beaucoup de corrections,
+  mieux vaut les faire dans CVAT, qui reste la référence ;
+- les étiquettes de `data/merged_yolo` sont des copies : relancer
+  `merge_datasets.py` après avoir corrigé `extend_yolo`.
+
+Le visualiseur lit aussi les splits donnés par une liste d'images (`.txt`),
+comme `merged.yaml`.
+
 ## Regrouper extend_model et RDD2022
 
-Les deux datasets ont 3 classes communes, fusionnées. Les 5 autres ne sont
+Les deux datasets ont 4 classes communes, fusionnées. Les 5 autres ne sont
 annotées que dans extend_model :
 
 | Classe | extend_model | RDD2022 | Boîtes (train) |
 |---|---|---|---|
-| fissure | fissure | D00 + D10 | 21 710 + 22 477 |
+| fissure_longitudinale | Orientation = Longitudinale | D00 | 12 633 + 14 470 |
+| fissure_transversale | Orientation = Transversale | D10 | 7 013 + 8 007 |
+| (étiquette 9) | orientation inconnue | — | 2 064 |
 | faiencage | faiencage | D20 | 11 335 + 8 885 |
 | nid_de_poule | nid_de_poule | D40 | 721 + 5 348 |
 | reparation, arrachement, pontage, glacage_ressuage, degradation_rive | oui | non annotées | extend_model seul |
@@ -235,9 +303,82 @@ Validation :
   meilleur modèle est choisi sur ce score, directement comparable à celui
   d'extend_model ;
 - à la fin, `train.py` valide aussi sur `merged_val_rdd.yaml`, qui mesure
-  les 3 classes communes sur RDD.
+  les 4 classes communes sur RDD.
 
 Une époque compte environ 51 000 images, soit environ 35 min sur le Mac.
+
+## Entraîner sur le cluster HPC2 (Mésocentre UCA)
+
+Le modèle extend_model a été entraîné sur le Mac en YOLO26s à 640 px.
+`hpc2/` contient de quoi entraîner un modèle plus gros et plus précis,
+**YOLO26x à 1024 px**, sur une carte GPU d'au moins 32 Go, via Slurm.
+
+| Élément sur hpc2 | Emplacement |
+|---|---|
+| dataset | `~/data/extend_yolo` (copie de `data/extend_yolo`) |
+| code | `~/degradations` (`train.py`, `hyp.yaml`, `export_onnx.py`, `merged_training.py`, `hpc2/`) |
+| environnement Python | `~/envs/yolo` : conda, Python 3.12, PyTorch 2.5.1 CUDA 12.4, Ultralytics 8.4.227 |
+| résultats | `~/runs/extend_model/<nom>/` ; journaux des jobs dans `~/degradations/hpc2/logs/` |
+
+Les nœuds de hpc2 sont sous CentOS 7 (glibc 2.17). Beaucoup de paquets
+récents n'y ont plus de binaires : PyTorch s'arrête à 2.5.1, et il n'y a pas
+d'ONNX Runtime pour Python 3.12. L'environnement a été installé ainsi :
+
+```bash
+~/miniconda3/bin/conda create -y -p ~/envs/yolo python=3.12
+E=~/envs/yolo/bin
+$E/pip install numpy==2.2.6 pillow==11.3.0
+$E/pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+$E/pip install --only-binary=:all: ultralytics==8.4.227 opencv-python==4.10.0.84 numpy==2.2.6 pandas onnx onnxslim pyyaml
+```
+
+`--only-binary=:all:` oblige pip à choisir des versions qui ont un binaire
+pour ce système, au lieu de tenter une compilation qui échoue.
+Les poids `yolo26x.pt` et `yolo26n.pt` (test AMP d'Ultralytics) et les
+polices sont téléchargés d'avance depuis le nœud de connexion.
+
+Envoyer le dataset et le code depuis le Mac (`rsync` reprend après une
+coupure ; l'alias `hpc2` passe par le bastion, voir la documentation du
+Mésocentre) :
+
+```bash
+rsync -a --partial --exclude '*.cache' data/extend_yolo hpc2:data/
+rsync -a train.py hyp.yaml export_onnx.py merged_training.py hpc2 hpc2:degradations/
+```
+
+Sur hpc2, depuis `~/degradations` :
+
+```bash
+sbatch hpc2/probe.slurm                     # mémoire GPU selon le batch (≈ 1 h)
+sbatch hpc2/train.slurm                     # entraînement
+sbatch --export=ALL,BATCH=10 hpc2/train.slurm
+squeue -u $USER                             # état des jobs
+tail -f hpc2/logs/extend-yolo26x-<job>.out
+```
+
+- **GPU** : les jobs demandent une carte A100 ou H100 sur les partitions
+  `pascal` (A100, 7 jours) ou `gpu` (3 jours), la première libre.
+- **Batch** : `probe.slurm` fait quelques dizaines d'itérations réelles par
+  taille de batch, mémoire plafonnée à 32 Go, et affiche le pic de mémoire et
+  le débit. `train.slurm` utilise le batch retenu (`BATCH`, par défaut 8).
+  Ultralytics accumule les gradients jusqu'à 64 images : un petit batch ne
+  change pas le pas d'apprentissage effectif.
+- **Données** : au début du job, le dataset est copié sur le disque local du
+  nœud (`/storage/scratch/$USER`), plus rapide que le home en NFS. Cette
+  copie est supprimée à la fin de l'entraînement.
+- **Reprise** : la partition `gpu` limite un job à 3 jours. S'il existe déjà
+  un `last.pt`, relancer `sbatch hpc2/train.slurm` reprend l'entraînement.
+  Pour enchaîner d'avance :
+  `j=$(sbatch --parsable hpc2/train.slurm); sbatch --dependency=afterany:$j hpc2/train.slurm`.
+- **Fin** : validation par classe, comme sur le Mac. L'export ONNX se fait
+  sur le Mac (pas d'ONNX Runtime sur hpc2 pour le vérifier). Récupérer le
+  modèle et l'installer pour le recalage :
+
+  ```bash
+  scp hpc2:runs/extend_model/yolo26x_1024/weights/best.pt runs/extend_model/yolo26x_1024.pt
+  .venv/bin/python export_onnx.py runs/extend_model/yolo26x_1024.pt --imgsz 1024 \
+      --check-images data/extend_yolo/images/val --title "extend_model – YOLO26x 1024" --install extend_model_x
+  ```
 
 ## Licences
 

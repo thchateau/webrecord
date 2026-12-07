@@ -58,6 +58,10 @@ KNOWN_CLASSES = {c.code: c for c in [
     _dc("D40", "nid de poule", "nids de poule", "nid_de_poule", (220, 38, 38), 3.0),
     # extend_model : dataset road-surface-inspection (degradations/prepare_extend.py)
     _dc("fissure", "fissure", "fissures", "fissure", (37, 99, 235), 1.0),
+    _dc("fissure_longitudinale", "fissure longitudinale", "fissures longitudinales", "fissure_longitudinale",
+        (37, 99, 235), 1.0),
+    _dc("fissure_transversale", "fissure transversale", "fissures transversales", "fissure_transversale",
+        (234, 88, 12), 1.0),
     _dc("reparation", "reparation", "reparations", "reparation", (100, 116, 139), 0.5),
     _dc("faiencage", "faiencage", "faiencages", "faiencage", (147, 51, 234), 2.0),
     _dc("arrachement", "arrachement", "arrachements", "arrachement", (234, 88, 12), 1.5),

@@ -6,7 +6,7 @@ sur le RLE (sans décoder le masque).
 
 Classes gardées et regroupements :
 
-    0 fissure            Fissure
+    0 fissure_longitudinale   Fissure, attribut Orientation = Longitudinale
     1 reparation         Autre réparation + Découpe
     2 faiencage          Faïençage
     3 arrachement        Arrachement superficiel + Arrachement profond
@@ -14,6 +14,14 @@ Classes gardées et regroupements :
     5 glacage_ressuage   Glaçage ou Ressuage
     6 degradation_rive   Dégradation de rive
     7 nid_de_poule       Nid de poule
+    8 fissure_transversale    Fissure, attribut Orientation = Transversale
+
+Fissures d'orientation inconnue (Orientation : Non renseigné, Diverse, Non
+orienté ; ~9 % du train) : étiquette 9, déclarée dans le yaml
+(`ambiguous: {9: [0, 8]}`) ; merged_training.py (importé par train.py) garde
+la boîte et ignore l'erreur entre longitudinale et transversale. En validation
+et test (une cinquantaine de boîtes), elles sont retirées : les métriques
+d'Ultralytics ne connaissent que les classes 0–8.
 
 Supprimées : Emergence, Zone d'émergence dégradée, Orniérage très marqué,
 Pavés dégradés, Reflet météo (les objets sont retirés, l'image est gardée).
@@ -30,6 +38,7 @@ Découpage train / validation / test : celui du dataset.
 
     python prepare_extend.py --src ".../road-surface-inspection-dataset"
     python prepare_extend.py --src ... --limit 200      # essai rapide
+    python prepare_extend.py --src ... --labels-only    # réécrit les étiquettes seules (images déjà extraites)
 
 Sortie : data/extend_yolo/{images,labels}/{train,val,test}/ (JPEG d'origine,
 non recompressés) et data/extend_yolo/extend.yaml pour Ultralytics.
@@ -50,10 +59,12 @@ from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 
-NAMES = ["fissure", "reparation", "faiencage", "arrachement", "pontage",
-         "glacage_ressuage", "degradation_rive", "nid_de_poule"]
+NAMES = ["fissure_longitudinale", "reparation", "faiencage", "arrachement", "pontage",
+         "glacage_ressuage", "degradation_rive", "nid_de_poule", "fissure_transversale"]
+FISSURE_OF = {"Longitudinale": 0, "Transversale": 8}   # attribut Orientation des fissures
+AMBIGUOUS = {9: [0, 8]}                              # étiquette 9 : fissure longitudinale ou transversale
 CLASS_OF = {
-    "Fissure": 0,
+    "Fissure": 0,                                    # précisé par FISSURE_OF
     "Autre réparation": 1, "Découpe": 1,
     "Faïençage": 2,
     "Arrachement superficiel": 3, "Arrachement profond": 3,
@@ -103,10 +114,11 @@ def rle_bbox(s: str, h: int) -> tuple[float, float, float, float] | None:
     return float(x0.min()), float(y0.min()), float(x1.max() + 1), float(y1.max() + 1)
 
 
-def frame_labels(objs: dict, w: int, h: int, counts: Counter) -> list[str]:
+def frame_labels(objs: dict, w: int, h: int, counts: Counter, split: str) -> list[str]:
     lines = []
-    for name, has_mask, mask, bbox in zip(objs["source_label_names"], objs["has_supported_segmentation_geometry"],
-                                          objs["masks"], objs["bbox"]):
+    attrs = objs.get("attributes") or [None] * len(objs["source_label_names"])
+    for name, has_mask, mask, bbox, attr in zip(objs["source_label_names"], objs["has_supported_segmentation_geometry"],
+                                                objs["masks"], objs["bbox"], attrs):
         if name in DROPPED:
             counts[f"supprimé:{name}"] += 1
             continue
@@ -114,6 +126,12 @@ def frame_labels(objs: dict, w: int, h: int, counts: Counter) -> list[str]:
         if cls is None:
             counts[f"inconnu:{name}"] += 1
             continue
+        if name == "Fissure":
+            ori = (json.loads(attr) if attr else {}).get("Orientation", "absent")
+            cls = FISSURE_OF.get(ori, 9)
+            if cls == 9 and split != "train":
+                counts[f"ignoré:fissure d'orientation inconnue ({split})"] += 1
+                continue
         box = rle_bbox(mask, h) if has_mask and mask else None
         if box is None:                                    # pas de masque : boîte CVAT
             if not bbox:
@@ -128,7 +146,7 @@ def frame_labels(objs: dict, w: int, h: int, counts: Counter) -> list[str]:
             counts["ignoré:boîte < 2 px"] += 1
             continue
         lines.append(f"{cls} {(x1 + x2) / 2 / w:.6f} {(y1 + y2) / 2 / h:.6f} {(x2 - x1) / w:.6f} {(y2 - y1) / h:.6f}")
-        counts[NAMES[cls]] += 1
+        counts[NAMES[cls] if cls < len(NAMES) else "fissure (orientation inconnue)"] += 1
     return lines
 
 
@@ -153,7 +171,7 @@ def process_shard(src: str, out: str, shard: str, frames: list[tuple[int, str, s
     for row, split, name, objs in frames:
         m = by_row[row]
         w, h = int(m["width"]), int(m["height"])
-        lines = frame_labels(objs, w, h, counts) if objs is not None else []
+        lines = frame_labels(objs, w, h, counts, split) if objs is not None else []
         data, ext = image_file(m["image"]["bytes"], m["original_content_type"])
         if data is not m["image"]["bytes"]:
             counts["images réencodées en JPEG"] += 1
@@ -164,19 +182,47 @@ def process_shard(src: str, out: str, shard: str, frames: list[tuple[int, str, s
     return counts
 
 
+def relabel(out: Path, frames: list[tuple[int, str, str, dict | None]]) -> Counter:
+    """Réécrit les étiquettes des `frames` ; la taille vient de l'image déjà extraite (en-tête seul)."""
+    counts = Counter()
+    files = {(split, f.stem): f for split in SPLITS.values() for f in (out / "images" / split).iterdir()}
+    for i, (_, split, name, objs) in enumerate(frames, 1):
+        img = files.get((split, name))
+        if img is None:
+            counts[f"image absente:{split}"] += 1
+            continue
+        with Image.open(img) as im:
+            w, h = im.size
+        lines = frame_labels(objs, w, h, counts, split) if objs is not None else []
+        (out / "labels" / split / f"{name}.txt").write_text("\n".join(lines) + ("\n" if lines else ""))
+        counts[f"images:{split}"] += 1
+        counts[f"images vides:{split}"] += not lines
+        if i % 10000 == 0:
+            print(f"  {i}/{len(frames)} images", flush=True)
+    return counts
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", type=Path, required=True, help="dossier road-surface-inspection-dataset")
     ap.add_argument("--out", type=Path, default=HERE / "data" / "extend_yolo")
     ap.add_argument("--limit", type=int, help="essai : nombre max d'images par split")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--labels-only", action="store_true",
+                    help="garder les images déjà extraites dans --out, réécrire seulement les étiquettes")
     a = ap.parse_args()
 
-    if a.out.exists():
-        shutil.rmtree(a.out)
-    for split in SPLITS.values():
-        (a.out / "images" / split).mkdir(parents=True)
-        (a.out / "labels" / split).mkdir(parents=True)
+    if a.labels_only:
+        if not (a.out / "images").is_dir():
+            raise SystemExit(f"{a.out / 'images'} introuvable : lancer d'abord sans --labels-only")
+        for c in a.out.glob("labels/*.cache"):
+            c.unlink()
+    else:
+        if a.out.exists():
+            shutil.rmtree(a.out)
+        for split in SPLITS.values():
+            (a.out / "images" / split).mkdir(parents=True)
+            (a.out / "labels" / split).mkdir(parents=True)
 
     jobs: dict[str, list] = {}
     sel = Counter()
@@ -207,23 +253,28 @@ def main() -> None:
                 jobs.setdefault(shard, []).append((int(r["media_row_index"]), split, name, objs))
 
     total = Counter()
-    with ProcessPoolExecutor(a.workers) as ex:
-        futs = [ex.submit(process_shard, str(a.src), str(a.out), s, fr) for s, fr in jobs.items()]
-        for i, fu in enumerate(as_completed(futs), 1):
-            total += fu.result()
-            if i % 10 == 0 or i == len(futs):
-                print(f"  {i}/{len(futs)} shards, {sum(v for k, v in total.items() if k.startswith('images:'))} images",
-                      flush=True)
+    if a.labels_only:
+        total = relabel(a.out, [f for fr in jobs.values() for f in fr])
+    else:
+        with ProcessPoolExecutor(a.workers) as ex:
+            futs = [ex.submit(process_shard, str(a.src), str(a.out), s, fr) for s, fr in jobs.items()]
+            for i, fu in enumerate(as_completed(futs), 1):
+                total += fu.result()
+                if i % 10 == 0 or i == len(futs):
+                    print(f"  {i}/{len(futs)} shards, {sum(v for k, v in total.items() if k.startswith('images:'))} images",
+                          flush=True)
 
     yaml = a.out / "extend.yaml"
     yaml.write_text(
         "# road-surface-inspection (CVAT projet 152), masques → boîtes englobantes\n"
         f"path: {a.out.resolve()}\ntrain: images/train\nval: images/val\ntest: images/test\n"
         "names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(NAMES))
+        + "# étiquettes au-delà des classes : l'une des classes listées (train.py → merged_training.py)\n"
+        "ambiguous:\n" + "".join(f"  {k}: {v}  # {' ou '.join(NAMES[c] for c in v)}\n" for k, v in AMBIGUOUS.items())
     )
     print("\nSélection :", dict(sorted(sel.items())))
     print("Images :", {k: v for k, v in sorted(total.items()) if k.startswith("images")})
-    print("Boîtes :", {n: total[n] for n in NAMES})
+    print("Boîtes :", {n: total[n] for n in [*NAMES, "fissure (orientation inconnue)"]})
     print("Retirés / ignorés :", {k: v for k, v in sorted(total.items())
                                   if k.split(":")[0] in ("supprimé", "inconnu", "ignoré") or k.startswith(("boîte CVAT", "images réencodées"))})
     print(f"Configuration : {yaml}")

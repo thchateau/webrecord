@@ -1,10 +1,10 @@
-"""Entraînement sur un dataset regroupé dont les sources n'annotent pas toutes les classes.
+"""Entraînement avec des annotations incomplètes : classes non annotées par une source, classe ambiguë.
 
 Activé à l'import (train.py l'importe), sans effet sur un dataset ordinaire :
 il ne s'applique qu'aux images nommées `<source>__…` dont le dataset a un
 `sources.json` (écrit par merge_datasets.py) :
 
-    {"names": [...], "annotated": {"ext": [0, 1, …, 7], "rdd": [0, 2, 7]}}
+    {"names": [...], "annotated": {"ext": [0, 1, …, 8], "rdd": [0, 2, 7, 8]}}
 
 1. Perte de classification : sur une image d'une source, l'erreur des classes
    que cette source n'annote pas est ignorée (poids 0). Une réparation visible
@@ -13,6 +13,16 @@ il ne s'applique qu'aux images nommées `<source>__…` dont le dataset a un
 2. Mosaïque : les 4 images d'une mosaïque viennent de la même source, sinon une
    image RDD collée dans une mosaïque extend y apporterait des réparations non
    annotées.
+
+3. Étiquettes ambiguës : le yaml du dataset peut déclarer des étiquettes
+   au-delà des classes, chacune valant « l'une de ces classes » :
+
+       ambiguous:
+         9: [0, 8]   # fissure longitudinale ou transversale (orientation non renseignée)
+
+   La boîte est apprise normalement (position, et « ce n'est aucune des autres
+   classes »), mais l'erreur entre les classes candidates est ignorée sur les
+   ancres qui lui sont affectées. Sans `ambiguous`, rien ne change.
 
 Les correctifs portent sur des classes d'Ultralytics (v8DetectionLoss, Mosaic) :
 ils sont appliqués au niveau du module, donc aussi dans les processus des
@@ -27,7 +37,10 @@ from pathlib import Path
 
 import torch
 from ultralytics.data.augment import Mosaic
+from ultralytics.data.dataset import YOLODataset
 from ultralytics.utils.loss import v8DetectionLoss
+
+AMBIGUOUS: dict[int, list[int]] = {}      # étiquette → classes candidates, lu dans le yaml du dataset
 
 
 def source_of(path: str | None) -> str | None:
@@ -63,21 +76,80 @@ def class_mask(im_files: list[str], nc: int, device) -> torch.Tensor | None:
     return m.view(len(rows), 1, nc)
 
 
-# ---------------------------------------------------------------- 1. perte
+# ---------------------------------------------------------------- 3. étiquettes ambiguës (dataset)
+_orig_get_labels = YOLODataset.get_labels
+_orig_verify_args = YOLODataset.verify_args
+
+
+def _ambiguous_of(data: dict) -> dict[int, list[int]]:
+    return {int(k): [int(c) for c in v] for k, v in (data.get("ambiguous") or {}).items()}
+
+
+def _get_labels(self):
+    """Mémorise les étiquettes ambiguës du dataset (processus principal, avant l'entraînement)."""
+    AMBIGUOUS.update(_ambiguous_of(self.data))
+    return _orig_get_labels(self)
+
+
+def _verify_args(self):
+    """Accepte les étiquettes ambiguës (> nc) à la vérification des fichiers d'étiquettes."""
+    func, args = _orig_verify_args(self)
+    amb = _ambiguous_of(self.data)
+    if not amb:
+        return func, args
+    n = max(len(self.data["names"]), max(amb) + 1)
+    return func, ((*a[:4], n, *a[5:]) for a in args)
+
+
+def ambiguous_targets(self, batch: dict):
+    """(batch avec les étiquettes ambiguës remplacées par leur 1re candidate, poids par cible complétés
+    comme gt_labels (bs, n_max, nc)) ; (batch, None) s'il n'y en a pas."""
+    cls = batch["cls"].view(-1)
+    if not AMBIGUOUS or not len(cls) or cls.max() < self.nc:
+        return batch, None
+    rows = torch.ones(len(cls) + 1, self.nc, device=self.device)        # ligne 0 : remplissage
+    new = cls.clone()
+    for code, cands in AMBIGUOUS.items():
+        sel = (cls == code).nonzero().view(-1)
+        if len(sel):
+            new[sel] = cands[0]
+            rows[(sel + 1).view(-1, 1).to(self.device), torch.tensor(cands, device=self.device)] = 0.0
+    idx = torch.arange(1, len(cls) + 1, device=self.device, dtype=torch.float32)
+    t = torch.cat((batch["batch_idx"].view(-1, 1).to(self.device), idx.view(-1, 1),
+                   torch.zeros(len(cls), 4, device=self.device)), 1)
+    padded = self.preprocess(t, len(batch["img"]), scale_tensor=torch.ones(4, device=self.device))
+    gt_rows = rows[padded[..., 0].long()]                                 # (bs, n_max, nc)
+    return {**batch, "cls": new.view(batch["cls"].shape)}, gt_rows
+
+
+# ---------------------------------------------------------------- 1 et 3. perte
 _orig_loss = v8DetectionLoss.loss
 
 
 def _masked_loss(self, preds, batch):
     files = batch.get("im_file")
     mask = class_mask(list(files), self.nc, self.device) if files is not None else None
-    if mask is None:
+    batch, gt_rows = ambiguous_targets(self, batch)
+    if mask is None and gt_rows is None:
         return _orig_loss(self, preds, batch)
     base = self.class_weights
-    self.class_weights = mask if base is None else mask * base   # appliqué par Ultralytics à la BCE (bs, ancres, nc)
+    weights = base if mask is None else mask if base is None else mask * base   # (bs | 1, 1, nc) ou None
+    self.class_weights = weights               # appliqué par Ultralytics à la BCE (bs, ancres, nc)
+    assigner = self.assigner
+    if gt_rows is not None:
+        def assign(*args, **kw):
+            out = assigner(*args, **kw)                                   # (…, fg_mask, target_gt_idx)
+            fg, gt_idx = out[3], out[4]
+            rows = gt_rows.gather(1, gt_idx.unsqueeze(-1).expand(-1, -1, self.nc))
+            w = torch.where(fg.unsqueeze(-1).bool(), rows, torch.ones_like(rows))
+            self.class_weights = w if weights is None else w * weights
+            return out
+        self.assigner = assign
     try:
         return _orig_loss(self, preds, batch)
     finally:
         self.class_weights = base
+        self.assigner = assigner
 
 
 # ---------------------------------------------------------------- 2. mosaïque
@@ -109,5 +181,7 @@ def _same_source_indexes(self):
 
 
 v8DetectionLoss.loss = _masked_loss
+YOLODataset.get_labels = _get_labels
+YOLODataset.verify_args = _verify_args
 Mosaic.get_params = _get_params
 Mosaic.get_indexes = _same_source_indexes
