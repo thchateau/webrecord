@@ -42,6 +42,24 @@
         "false"
       ],
       "port": 8502
+    },
+    {
+      "name": "dataset-viewer-merged",
+      "runtimeExecutable": "recalage/.venv/bin/streamlit",
+      "runtimeArgs": [
+        "run",
+        "degradations/view_dataset.py",
+        "--server.headless",
+        "true",
+        "--server.port",
+        "8503",
+        "--browser.gatherUsageStats",
+        "false",
+        "--",
+        "--data",
+        "degradations/data/merged_yolo/merged.yaml"
+      ],
+      "port": 8503
     }
   ]
 }
