@@ -91,7 +91,8 @@ with st.sidebar:
                    for c in (model.classes if model else [])}
 
     has_input = bool(ups) or bool(local_path.strip())
-    go = st.button("Recaler", type="primary", width="stretch", disabled=not has_input)
+    go_label = "Recalage et calcul des dégradations" if damage_on else "Recalage"
+    go = st.button(go_label, type="primary", width="stretch", disabled=not has_input)
 
 st.title("Recalage des images sur les rues OSM")
 
@@ -149,7 +150,7 @@ if go:
 
 if "net" not in st.session_state or st.session_state["net"][0] != key:
     st.write(f"**{len(ds)} images** chargées depuis `{ds.source}`"
-             + ("" if ds.has_images else " (sans les fichiers images)") + ". Cliquez sur **Recaler**.")
+             + ("" if ds.has_images else " (sans les fichiers images)") + f". Cliquez sur **{go_label}**.")
     st.map(ds.df, latitude="lat", longitude="lon", size=3)
     st.stop()
 

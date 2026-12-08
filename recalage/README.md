@@ -25,7 +25,8 @@ python3.12 -m venv .venv
    `captures.geojson` ou un ZIP de JPEG géotagués marchent aussi. Un export
    découpé en parties (`…_part01de12_….zip`, …) : sélectionner toutes les
    parties d'un coup, elles sont réunies.
-2. **Recaler** : les rues OSM sont téléchargées autour des points (Overpass,
+2. **Recalage et calcul des dégradations** (**Recalage** si la détection
+   est désactivée) : les rues OSM sont téléchargées autour des points (Overpass,
    tuiles d'environ 1 km mises en cache dans `~/.cache/wrmatch/`).
 3. Carte (GPS en rouge, position recalée colorée par rue), tableau
    image → rue, synthèse par rue, exports. Cliquer un point ou une ligne
