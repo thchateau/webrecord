@@ -70,6 +70,28 @@ def test_exports_include_damage(result, boxes):
     assert "nid_de_poule" in pd.read_csv(io.BytesIO(export.to_csv(r))).columns
 
 
+def test_annotated_images_zip(result, boxes):
+    import zipfile
+
+    from wrmatch.io import Dataset
+
+    def jpeg(name):
+        buf = io.BytesIO()
+        Image.new("RGB", (100, 100), (90, 90, 90)).save(buf, "JPEG")
+        return buf.getvalue()
+
+    imgs = {f: jpeg(f) for f in ["a.jpg", "b.jpg", "c.jpg"]}   # d.jpg absente des données
+    ds = Dataset(result.table[["filename"]], "test", imgs.get)
+    r = result.with_damage(boxes, conf=0.25)
+    with zipfile.ZipFile(io.BytesIO(export.annotated_images_zip(r, ds))) as zf:
+        assert sorted(zf.namelist()) == ["a.jpg", "c.jpg", "degradations.csv"]
+        assert zf.read("a.jpg") != imgs["a.jpg"]                    # boîtes dessinées
+        assert Image.open(io.BytesIO(zf.read("c.jpg"))).size == (100, 100)
+    with zipfile.ZipFile(io.BytesIO(export.annotated_images_zip(r, ds, only_damaged=False))) as zf:
+        assert sorted(zf.namelist()) == ["a.jpg", "b.jpg", "c.jpg", "degradations.csv"]
+        assert zf.read("b.jpg") == imgs["b.jpg"]                    # sans dégradation : telle quelle
+
+
 def test_nms_per_class():
     det = np.array([
         [0, 0, 10, 10, 0.9, 0], [0.5, 0.5, 10.5, 10.5, 0.8, 0],   # doublon (IoU 0,82) de la même classe : supprimé

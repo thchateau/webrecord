@@ -448,3 +448,13 @@ if res.has_damage:
                        "text/csv", width="stretch")
 d5.download_button("GeoJSON (segments)", export.segments_to_geojson(res), f"{base}_segments.geojson",
                    "application/geo+json", width="stretch")
+if res.has_damage and ds.has_images:
+    z1, z2 = st.columns([1, 2], vertical_alignment="center")
+    only_damaged = z2.checkbox("Seulement les images avec dégradations", value=True, key="zip_only_damaged")
+    n_zip = res.detections["filename"].nunique() if only_damaged else len(res.table)
+    # Construit au clic (sur un autre fil) : rien n'est calculé tant qu'on ne télécharge pas.
+    z1.download_button(f"ZIP images annotées ({n_zip} images)",
+                       lambda: export.annotated_images_zip(res, ds, only_damaged=only_damaged),
+                       f"{base}_images_annotees.zip", "application/zip", width="stretch", disabled=n_zip == 0,
+                       help=f"Boîtes dessinées au seuil {res.damage_conf:.2f}, avec le CSV des boîtes. "
+                            "La préparation peut prendre un moment pour beaucoup d'images.")

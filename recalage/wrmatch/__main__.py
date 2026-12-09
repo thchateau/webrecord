@@ -30,6 +30,10 @@ def main(argv=None) -> int:
                     help="longueur des segments de rue (m) pour la synthèse et le score par segment")
     ap.add_argument("--min-images", type=int, default=3, metavar="N",
                     help="nombre d'images en dessous duquel un segment est marqué peu fiable")
+    ap.add_argument("--images-zip", metavar="ZIP",
+                    help="avec --damage : écrire aussi un ZIP des images avec les boîtes dessinées")
+    ap.add_argument("--images-zip-all", action="store_true",
+                    help="mettre dans --images-zip aussi les images sans dégradation (non annotées)")
     ap.add_argument("--weights", metavar="D00=1,D10=1,D20=2,D40=3",
                     help="poids des dégradations dans le score, par classe du modèle "
                          "(défaut : poids de chaque classe, voir --list-models)")
@@ -41,6 +45,8 @@ def main(argv=None) -> int:
             print("    " + ", ".join(f"{c.code}={c.weight:g}" for c in m.classes))
         return 0
     a = ap.parse_args(argv)
+    if a.images_zip and not a.damage:
+        ap.error("--images-zip demande --damage")
 
     ds = merge([load_path(i) for i in a.input])
     print(f"{len(ds)} images chargées depuis {ds.source}", file=sys.stderr)
@@ -82,6 +88,12 @@ def main(argv=None) -> int:
         boxes_out = out.with_name(out.stem + "_degradations.csv")
         boxes_out.write_bytes(export.detections_to_csv(res))
         print(f"→ {boxes_out} (une ligne par boîte)", file=sys.stderr)
+    if a.images_zip:
+        z = export.annotated_images_zip(res, ds, only_damaged=not a.images_zip_all,
+                                        progress=lambda i, n: print(f"\rimages annotées {i}/{n}", end="",
+                                                                    file=sys.stderr))
+        Path(a.images_zip).write_bytes(z)
+        print(f"\n→ {a.images_zip}", file=sys.stderr)
     return 0
 
 

@@ -1,11 +1,15 @@
-"""Exports du résultat : CSV, Excel, GeoJSON."""
+"""Exports du résultat : CSV, Excel, GeoJSON, ZIP des images annotées."""
 from __future__ import annotations
 
 import io
 import json
+import zipfile
+from pathlib import PurePosixPath
+from typing import Callable
 
 import pandas as pd
 
+from .io import Dataset
 from .pipeline import MatchResult
 
 
@@ -63,3 +67,36 @@ def segments_to_geojson(result: MatchResult) -> bytes:
         props = {k: (None if isinstance(v, float) and pd.isna(v) else v) for k, v in r.items()}
         feats.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": path}, "properties": props})
     return json.dumps({"type": "FeatureCollection", "features": feats}, ensure_ascii=False, default=str).encode("utf-8")
+
+
+def annotated_images_zip(result: MatchResult, ds: Dataset, only_damaged: bool = True,
+                         progress: Callable[[int, int], None] | None = None) -> bytes:
+    """ZIP des images avec les boîtes de dégradations dessinées (seuil du résultat), plus le CSV des boîtes.
+
+    Les images annotées sont réencodées en JPEG (qualité 90, extension .jpg) ; avec only_damaged=False,
+    les images sans dégradation sont ajoutées telles quelles. Les images absentes des données sont ignorées.
+    """
+    from .damage import draw_boxes
+
+    if not result.has_damage:
+        raise ValueError("pas de dégradations détectées dans ce résultat")
+    if not ds.has_images:
+        raise ValueError("les images ne sont pas dans les données chargées")
+    by_file = dict(tuple(result.detections.groupby("filename")))
+    files = [f for f in result.table["filename"] if not only_damaged or f in by_file]
+    buf = io.BytesIO()
+    # Images déjà compressées : stockées sans recompression (plus rapide, même taille).
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for i, fn in enumerate(files, 1):
+            img = ds.image_bytes(fn)
+            if img is not None:
+                if fn in by_file:
+                    out = io.BytesIO()
+                    draw_boxes(img, by_file[fn]).save(out, "JPEG", quality=90)
+                    zf.writestr(str(PurePosixPath(fn).with_suffix(".jpg")), out.getvalue())
+                else:
+                    zf.writestr(fn, img)
+            if progress:
+                progress(i, len(files))
+        zf.writestr("degradations.csv", detections_to_csv(result), compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()

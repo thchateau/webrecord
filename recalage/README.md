@@ -61,16 +61,21 @@ décrit plus bas.
 - **Carte** : points colorés par dégradation principale (option « rue » pour
   revenir aux couleurs par rue).
 - **Exports** : colonnes ajoutées au CSV, onglet « degradations » dans
-  l'Excel (une ligne par boîte), CSV des boîtes.
+  l'Excel (une ligne par boîte), CSV des boîtes, et en option un ZIP des
+  images avec les boîtes dessinées au seuil choisi (« ZIP images annotées »,
+  avec le CSV des boîtes ; par défaut seulement les images avec dégradations).
 
 Le modèle tourne une seule fois par jeu de données (environ 20 ms par image
 sur un Mac M4 Pro) ; le curseur « Seuil de confiance » filtre ensuite les
 détections sans relancer le modèle.
 
-En ligne de commande : `--damage` (et `--conf 0.3` pour changer le seuil).
+En ligne de commande : `--damage` (et `--conf 0.3` pour changer le seuil),
+`--images-zip` pour le ZIP des images annotées (`--images-zip-all` pour y
+mettre aussi les images sans dégradation).
 
 ```bash
 .venv/bin/python -m wrmatch webrecord_export.zip -o rues.xlsx --damage
+.venv/bin/python -m wrmatch webrecord_export.zip -o rues.xlsx --damage --images-zip images_annotees.zip
 ```
 
 ### Choix du modèle
@@ -196,7 +201,7 @@ wrmatch/            ← logique, sans dépendance à l'interface
   osm.py            rues OSM : Overpass (tuiles + cache + repli) ou fichier .osm
   matching.py       recalage (STRtree shapely, UTM pyproj)
   pipeline.py       API publique : run_matching() → MatchResult
-  export.py         CSV, Excel, GeoJSON
+  export.py         CSV, Excel, GeoJSON, ZIP des images annotées
   __main__.py       CLI
   damage.py         détection des dégradations (ONNX Runtime) et dessin des boîtes
   segments.py       découpage des rues en segments, indice pondéré et score
