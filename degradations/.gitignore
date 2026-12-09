@@ -4,3 +4,4 @@ runs/
 *.pt
 *.onnx
 !models/*.onnx
+pretrained/

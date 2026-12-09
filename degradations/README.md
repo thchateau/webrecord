@@ -366,6 +366,39 @@ Les boîtes extend viennent de `data/extend_yolo/labels` (corrections du
 visualiseur comprises), mais les masques du dataset source : une boîte
 supprimée dans le visualiseur garde son masque.
 
+### Entraîner SegFormer (`train_semseg.py`)
+
+SegFormer-B5 (poids Cityscapes 1024, Hugging Face `transformers` < 5 : torch
+2.5 sur hpc2), une sortie sigmoïde par classe. Chaque pixel n'est appris que
+pour les classes où il est connu :
+
+- extend_model : masque complet ; fissure d'orientation inconnue : seul
+  max(longitudinale, transversale) = 1 est demandé ;
+- RDD2022 : fond hors des boîtes pour ses 4 classes, rien pour les 5 autres ;
+  dans une boîte, perte de projection (BoxInst) : le masque de la classe doit
+  toucher chaque ligne et chaque colonne de la boîte.
+
+Perte BCE + Dice + projection. Images redimensionnées à 1536 px de large,
+découpes de 768 px. Validation : IoU par classe (seuil 0,5) sur 1 500 images
+extend_model à chaque époque, toutes à la fin (`val_best.json`), plus une IoU
+« fissure » toutes orientations confondues.
+
+```bash
+.venv/bin/python train_semseg.py --out /tmp/essai --limit 16 --epochs 1 --batch 4 --crop 384 --width 768 --device mps --pretrained ''
+```
+
+Sur hpc2 (`~/data/semseg`, voir plus haut ; reprise automatique depuis `last.pt`) :
+
+```bash
+# poids convertis en safetensors sur le Mac (torch 2.5 refuse les .bin)
+.venv/bin/python -c "from transformers import SegformerForSemanticSegmentation as S; S.from_pretrained('nvidia/segformer-b5-finetuned-cityscapes-1024-1024').save_pretrained('pretrained/segformer-b5-cityscapes')"
+rsync -a train_semseg.py pretrained hpc2 hpc2:degradations/
+ssh hpc2 'cd ~/degradations && sbatch hpc2/train_semseg.slurm'   # → ~/runs/semseg/segformer_b5
+```
+
+Les poids SegFormer de NVIDIA sont sous licence NVIDIA Source Code License
+(usage non commercial).
+
 ## Entraîner sur le cluster HPC2 (Mésocentre UCA)
 
 Le modèle extend_model a été entraîné sur le Mac en YOLO26s à 640 px.
