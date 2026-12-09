@@ -332,6 +332,40 @@ Validation :
 
 Une époque compte environ 51 000 images, soit environ 35 min sur le Mac.
 
+## Segmentation sémantique (masques extend_model + boîtes RDD2022)
+
+```bash
+.venv/bin/python prepare_semseg.py --src ".../road-surface-inspection-dataset"
+.venv/bin/python prepare_semseg.py --src ... --limit 30 --out /tmp/essai   # essai rapide
+```
+
+`prepare_semseg.py` lit les masques RLE du dataset source (seuls les parquet
+de `data/training/` servent : les images viennent de `data/extend_yolo` et
+`data/rdd_yolo`, en liens physiques). Sortie `data/semseg/` :
+
+| Dossier | Contenu |
+|---|---|
+| `images/{split}/` | `ext__…`, `rdd__…` (mêmes noms que `merged_yolo`) |
+| `masks/{split}/` | PNG en mode palette : affichage en couleurs, valeurs lues avec `np.array(Image.open(m))` |
+| `boxes/{split}/` | boîtes YOLO, classes de `merged.yaml` (pour une perte guidée par la boîte) |
+| `semseg.json` | valeurs, couleurs, priorité, classes annotées par source |
+
+Valeurs des masques : 0 fond, 1–9 les classes de `merged.yaml` (classe + 1),
+10 fissure d'orientation inconnue, 255 inconnu.
+
+- **extend_model** : chaque masque est peint avec sa classe. Quand des
+  masques se recouvrent (0,4 % des pixels, 3,7 % des pixels dégradés), la classe la plus
+  localisée l'emporte : réparation, glaçage, rive, faïençage, arrachement,
+  fissures, pontage, nid de poule. Un objet sans masque (boîte CVAT seule)
+  devient « inconnu » dans sa boîte ;
+- **RDD2022** : fond hors des boîtes, inconnu dans les boîtes. Ce fond ne
+  vaut que pour les 4 classes que RDD annote (`annotated` de `semseg.json`) ;
+  pour les 5 autres, un pixel RDD n'est jamais du fond connu.
+
+Les boîtes extend viennent de `data/extend_yolo/labels` (corrections du
+visualiseur comprises), mais les masques du dataset source : une boîte
+supprimée dans le visualiseur garde son masque.
+
 ## Entraîner sur le cluster HPC2 (Mésocentre UCA)
 
 Le modèle extend_model a été entraîné sur le Mac en YOLO26s à 640 px.
