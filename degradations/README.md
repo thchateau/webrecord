@@ -383,8 +383,31 @@ découpes de 768 px. Validation : IoU par classe (seuil 0,5) sur 1 500 images
 extend_model à chaque époque, toutes à la fin (`val_best.json`), plus une IoU
 « fissure » toutes orientations confondues.
 
+#### Nids de poule (classe rare)
+
+Ils ne représentent que 0,01 % des pixels extend_model (491 images de train,
+31 de validation) ; RDD2022 en a 7 fois plus, mais en boîtes. Par défaut
+(`--focus nid_de_poule`) :
+
+- **pseudo-masques SAM 2** des 5 348 boîtes RDD de train
+  (`sam_pseudo_masks.py`, SAM 2.1 large guidé par la boîte, environ 0,7 s
+  par image sur le Mac) : masque gardé si le score de SAM est ≥ 0,75 et s'il
+  couvre de 15 à 95 % de la boîte ; le reste de la boîte reste inconnu.
+  Masques bruts et scores dans `data/semseg/pseudo/` ;
+- **suréchantillonnage** : leurs images sont tirées 4 fois plus souvent
+  (`--repeat`), et une découpe sur deux est centrée sur un nid de poule
+  (`--focus-crop`) ;
+- **poids 3** de leurs pixels positifs dans la BCE (`--pos-weight`) ;
+- **validation** : les 31 images de validation extend_model sont toujours
+  incluses, plus une mesure par objet (rappel des boîtes couvertes à 10 %
+  au moins, fausses alarmes par image) sur les images de validation
+  extend_model et RDD qui en contiennent. `best_nid_de_poule.pt` garde le
+  meilleur modèle pour cette classe, `best.pt` le meilleur mIoU.
+
 ```bash
-.venv/bin/python train_semseg.py --out /tmp/essai --limit 16 --epochs 1 --batch 4 --crop 384 --width 768 --device mps --pretrained ''
+.venv/bin/python sam_pseudo_masks.py --data data/semseg              # avant rsync vers hpc2
+.venv/bin/python sam_pseudo_masks.py --limit 20 --dry-run --overlay /tmp/sam   # essai, superpositions
+.venv/bin/python train_semseg.py --out /tmp/essai --limit 300 --epochs 1 --batch 4 --crop 384 --width 768 --device mps --pretrained ''
 ```
 
 Sur hpc2 (`~/data/semseg`, voir plus haut ; reprise automatique depuis `last.pt`) :
