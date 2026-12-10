@@ -89,6 +89,19 @@ le `.json` voisin écrit par `degradations/export_onnx.py` :
 | `road_damage_yolo26s` (défaut) | RDD2022, routes étrangères | fissure longitudinale 1, fissure transversale 1, faïençage 2, nid de poule 3 |
 | `extend_model` | road-surface-inspection, routes françaises | fissure 1, réparation 0,5, faïençage 2, arrachement 1,5, pontage 0,5, glaçage / ressuage 1, dégradation de rive 1,5, nid de poule 3 |
 
+| `extend_model_seg` | segmentation SegFormer-B5 (extend_model + RDD2022) | 9 classes : fissures longitudinale / transversale, réparation, faïençage, arrachement, pontage, glaçage / ressuage, dégradation de rive, nid de poule |
+
+**Modèle de segmentation** (`"task": "segmentation"` dans le `.json`, écrit par
+`degradations/export_semseg_onnx.py`) : il donne une probabilité par pixel et
+par classe. Les pixels au-dessus de 0,5 forment des zones ; chaque zone connexe
+(les morceaux distants de moins de quelques pixels sont réunis, pour ne pas
+couper une fissure en dix) devient une « boîte » dont le score est la
+probabilité moyenne et qui porte sa surface (`area_px` dans le CSV des
+dégradations). Comptages, score d'état, curseur de confiance et exports
+fonctionnent donc comme avec YOLO ; l'image et le ZIP des images annotées
+montrent en plus les zones colorées. Compter environ 2 s par image sur CPU
+(1536 px de large), contre 0,1 s pour YOLO.
+
 Les colonnes du tableau, la légende et les poids du score suivent les classes
 du modèle choisi. Une classe inconnue reçoit le poids 1 et une couleur
 automatique. Changer de modèle relance la détection une fois ; les résultats
@@ -193,6 +206,33 @@ UTM (mètres).
 | `snap_lat`, `snap_lon` | position recalée |
 | `osm_way_id` | identifiant du tronçon OSM |
 
+## Images Panoramax
+
+`tools/panoramax_collect.py` récupère les photos de rue
+[Panoramax](https://panoramax.fr) (licence ouverte, visages et plaques
+floutés) d'une commune et les écrit au format WebRecord : mêmes ZIP
+(`images/`, `captures.csv`, `captures.geojson`, découpés en parts de 200 Mo),
+qui passent tels quels dans l'application.
+
+```bash
+.venv/bin/python tools/panoramax_collect.py --commune Combronde --dry-run   # comptage seul
+.venv/bin/python tools/panoramax_collect.py --commune Combronde -o exports/
+.venv/bin/python tools/panoramax_collect.py --commune Combronde --since 2024-01-01 --no-360 -o exports/
+```
+
+- Zone : contour officiel de la commune (geo.api.gouv.fr ; `--dep 63` si le
+  nom est ambigu) ou `--bbox lon1,lat1,lon2,lat2` ;
+- API Panoramax (STAC, sans clé) ; une image tous les 5 m au plus par
+  séquence (`--min-dist`) ;
+- panoramas 360° reprojetés en vue avant (90° de champ, horizontale,
+  dans le cap de la prise de vue), ou écartés avec `--no-360` ;
+- images réduites à 1920 px de large, position, date et cap dans l'EXIF et
+  dans `captures.csv` ; vitesse et odomètre calculés le long de chaque
+  séquence ;
+- **licence** : `panoramax_credits.csv` (dans chaque ZIP) liste l'auteur, la
+  licence et le lien de chaque image, à citer (CC BY-SA : partage à
+  l'identique des images redistribuées).
+
 ## Architecture
 
 ```
@@ -211,6 +251,7 @@ models/             modèle ONNX des dégradations
 tests/              tests hors-ligne (réseau synthétique)
 tools/make_demo.py  faux export le long de rues réelles, avec vérité terrain
                     (--photos DIR : vraies photos de route au lieu de vignettes)
+tools/panoramax_collect.py  images Panoramax d'une commune → export WebRecord
 ```
 
 Pour changer de frontend (FastAPI + carte MapLibre, application de bureau…),

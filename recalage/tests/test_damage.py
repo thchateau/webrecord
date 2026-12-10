@@ -230,3 +230,25 @@ def test_list_and_resolve_models(tmp_path):
     assert m.title == "Essai" and m.codes == ["fissure", "Truc bizarre"]
     unknown = class_of("Truc bizarre")
     assert unknown.column == "truc_bizarre" and unknown.weight == 1.0 and len(unknown.color) == 3
+
+
+def test_segmentation_zones_and_masks():
+    from wrmatch.damage import SegmentationDetector, draw_masks
+
+    det = SegmentationDetector.__new__(SegmentationDetector)      # sans modèle ONNX
+    det.codes, det.threshold, det.min_area, det.link = {0: "fissure_longitudinale", 1: "nid_de_poule"}, 0.5, 4, 1
+    probs = np.zeros((2, 20, 40), np.float32)
+    probs[0, 2:12, 5] = 0.9            # fissure coupée en deux morceaux proches : une seule zone
+    probs[0, 13:18, 5] = 0.9
+    probs[1, 10:14, 30:34] = 0.7       # nid de poule
+    probs[1, 0, 0] = 0.9               # point isolé, trop petit
+    z = det.zones(probs, (400, 200))   # image 10 × plus grande que la sortie
+    assert sorted(z[:, 5].tolist()) == [0, 1]
+    crack = z[z[:, 5] == 0][0]
+    assert crack[:4].tolist() == [50, 20, 60, 180] and crack[6] == 15 * 100
+    assert abs(z[z[:, 5] == 1][0, 4] - 0.7) < 1e-6
+    bm = det.bitmask(probs)
+    assert bm.dtype == np.uint16 and bm[3, 5] == 1 and bm[11, 31] == 2
+    img = Image.new("RGB", (400, 200), (90, 90, 90))
+    out = np.asarray(draw_masks(img, bm, list(det.codes.values())))
+    assert out.shape == (200, 400, 3) and (out[115, 315] != 90).any() and (out[5, 200] == 90).all()

@@ -55,12 +55,15 @@ def main(argv=None) -> int:
     res = run_matching(ds, params, network=net, cache_dir=a.cache,
                        progress=lambda i, n: print(f"\rtuiles OSM {i}/{n}", end="", file=sys.stderr))
     print(file=sys.stderr)
+    seg_masks, seg_codes = None, None
     if a.damage:
-        from .damage import DamageDetector, detect_dataset, resolve_model
+        from .damage import SegmentationDetector, detect_dataset, make_detector, resolve_model
 
-        det = DamageDetector(resolve_model(a.damage))
+        det = make_detector(resolve_model(a.damage))
+        if isinstance(det, SegmentationDetector):
+            seg_masks, seg_codes = {}, [det.codes[k] for k in sorted(det.codes)]
         print(f"modèle : {det.path.name} ({', '.join(c.code for c in det.classes)})", file=sys.stderr)
-        boxes = detect_dataset(ds, det, conf=min(a.conf, 0.1),
+        boxes = detect_dataset(ds, det, conf=min(a.conf, 0.1), masks=seg_masks,
                                progress=lambda i, n: print(f"\rdégradations {i}/{n}", end="", file=sys.stderr))
         print(file=sys.stderr)
         res = res.with_damage(boxes, conf=a.conf, classes=det.classes)
@@ -89,7 +92,7 @@ def main(argv=None) -> int:
         boxes_out.write_bytes(export.detections_to_csv(res))
         print(f"→ {boxes_out} (une ligne par boîte)", file=sys.stderr)
     if a.images_zip:
-        z = export.annotated_images_zip(res, ds, only_damaged=not a.images_zip_all,
+        z = export.annotated_images_zip(res, ds, only_damaged=not a.images_zip_all, masks=seg_masks, codes=seg_codes,
                                         progress=lambda i, n: print(f"\rimages annotées {i}/{n}", end="",
                                                                     file=sys.stderr))
         Path(a.images_zip).write_bytes(z)

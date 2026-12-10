@@ -17,7 +17,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from wrmatch import export  # noqa: E402
-from wrmatch.damage import DamageDetector, class_of, detect_dataset, draw_boxes, list_models  # noqa: E402
+from wrmatch.damage import class_of, detect_dataset, draw_boxes, list_models, make_detector  # noqa: E402
 from wrmatch.io import load_bytes, load_path, merge  # noqa: E402
 from wrmatch.matching import DEFAULT_CLASSES, MatchParams  # noqa: E402
 from wrmatch.osm import load_osm_file  # noqa: E402
@@ -67,13 +67,16 @@ with st.sidebar:
         model = by_path[st.selectbox("Modèle", list(by_path), format_func=lambda p: by_path[p].title,
                                      disabled=not damage_on, key="model",
                                      help="Modèles ONNX du dossier recalage/models (voir degradations/README.md).")]
-        st.caption("Classes : " + ", ".join(c.label for c in model.classes))
+        st.caption(("Segmentation (zones colorées), environ 2 s par image. " if model.task == "segmentation" else "")
+                   + "Classes : " + ", ".join(c.label for c in model.classes))
     else:
         damage_on = False
         st.caption("Aucun modèle dans recalage/models : voir degradations/README.md.")
     conf = st.slider("Seuil de confiance", 0.10, 0.90, 0.25, 0.05, disabled=not damage_on,
-                     help="Plus haut : moins de fausses détections, mais des dégradations manquées.")
-    show_boxes = st.toggle("Boîtes sur l'image", value=True, disabled=not damage_on)
+                     help="Plus haut : moins de fausses détections, mais des dégradations manquées. "
+                          "Segmentation : probabilité moyenne de la zone (les pixels sont retenus à 0,5).")
+    show_boxes = st.toggle("Dégradations sur l'image", value=True, disabled=not damage_on,
+                           help="Boîtes ; avec un modèle de segmentation, zones colorées et boîtes fines.")
     color_by = st.radio("Couleur des points sur la carte", ["rue", "dégradation"], horizontal=True,
                         index=1 if damage_on else 0, disabled=not damage_on,
                         help="Sans effet quand les segments colorés sont affichés (points blancs).")
@@ -159,20 +162,28 @@ res = run_matching(ds, params, network=st.session_state["net"][1])
 
 
 @st.cache_resource(show_spinner="Chargement du modèle de dégradations…")
-def get_detector(path: str, mtime: float) -> DamageDetector:
-    return DamageDetector(path)
+def get_detector(path: str, mtime: float):
+    return make_detector(Path(path))
 
 
 # Détection faite une fois par jeu de données et par modèle, à seuil bas (0,1) ; le curseur filtre ensuite.
+# Segmentation : masques compacts gardés à côté (affichage et ZIP des images annotées).
+seg_masks, seg_codes = None, None
 if damage_on and ds.has_images:
     cache = st.session_state.setdefault("detections", {})
+    mcache = st.session_state.setdefault("seg_masks", {})
     det = get_detector(str(model.path), model.path.stat().st_mtime)
     dkey = (src_id, str(model.path), model.path.stat().st_mtime)
     if dkey not in cache:
         bar = st.progress(0.0, f"Détection des dégradations ({model.title})…")
-        cache[dkey] = detect_dataset(ds, det, conf=0.1,
+        masks = {} if model.task == "segmentation" else None
+        cache[dkey] = detect_dataset(ds, det, conf=0.1, masks=masks,
                                      progress=lambda i, n: bar.progress(i / n, f"Dégradations : image {i}/{n}"))
+        if masks is not None:
+            mcache[dkey] = masks
         bar.empty()
+    if model.task == "segmentation":
+        seg_masks, seg_codes = mcache.get(dkey), [det.codes[k] for k in sorted(det.codes)]
     res = res.with_damage(cache[dkey], conf=conf, classes=det.classes)
 elif damage_on:
     st.warning("Les images ne sont pas dans les données chargées : détection des dégradations impossible.")
@@ -332,7 +343,8 @@ def show_image(fn: str) -> None:
     boxes = res.detections[res.detections["filename"] == fn] if res.has_damage else None
     if img:
         if boxes is not None and show_boxes and len(boxes):
-            st.image(draw_boxes(img, boxes), caption=fn, width="stretch")
+            mask = seg_masks.get(fn) if seg_masks else None
+            st.image(draw_boxes(img, boxes, mask=mask, codes=seg_codes), caption=fn, width="stretch")
         else:
             st.image(img, caption=fn, width="stretch")
     else:
@@ -454,7 +466,8 @@ if res.has_damage and ds.has_images:
     n_zip = res.detections["filename"].nunique() if only_damaged else len(res.table)
     # Construit au clic (sur un autre fil) : rien n'est calculé tant qu'on ne télécharge pas.
     z1.download_button(f"ZIP images annotées ({n_zip} images)",
-                       lambda: export.annotated_images_zip(res, ds, only_damaged=only_damaged),
+                       lambda: export.annotated_images_zip(res, ds, only_damaged=only_damaged, masks=seg_masks,
+                                                           codes=seg_codes),
                        f"{base}_images_annotees.zip", "application/zip", width="stretch", disabled=n_zip == 0,
                        help=f"Boîtes dessinées au seuil {res.damage_conf:.2f}, avec le CSV des boîtes. "
                             "La préparation peut prendre un moment pour beaucoup d'images.")

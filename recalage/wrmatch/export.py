@@ -70,11 +70,13 @@ def segments_to_geojson(result: MatchResult) -> bytes:
 
 
 def annotated_images_zip(result: MatchResult, ds: Dataset, only_damaged: bool = True,
-                         progress: Callable[[int, int], None] | None = None) -> bytes:
+                         progress: Callable[[int, int], None] | None = None,
+                         masks: dict | None = None, codes: list[str] | None = None) -> bytes:
     """ZIP des images avec les boîtes de dégradations dessinées (seuil du résultat), plus le CSV des boîtes.
 
     Les images annotées sont réencodées en JPEG (qualité 90, extension .jpg) ; avec only_damaged=False,
     les images sans dégradation sont ajoutées telles quelles. Les images absentes des données sont ignorées.
+    Segmentation : `masks` (masques compacts de detect_dataset) et `codes` (classes du modèle) colorent les zones.
     """
     from .damage import draw_boxes
 
@@ -92,7 +94,8 @@ def annotated_images_zip(result: MatchResult, ds: Dataset, only_damaged: bool = 
             if img is not None:
                 if fn in by_file:
                     out = io.BytesIO()
-                    draw_boxes(img, by_file[fn]).save(out, "JPEG", quality=90)
+                    mask = masks.get(fn) if masks else None
+                    draw_boxes(img, by_file[fn], mask=mask, codes=codes).save(out, "JPEG", quality=90)
                     zf.writestr(str(PurePosixPath(fn).with_suffix(".jpg")), out.getvalue())
                 else:
                     zf.writestr(fn, img)

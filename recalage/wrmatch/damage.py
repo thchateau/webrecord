@@ -4,6 +4,12 @@ Les modèles sont des YOLO26 exportés par degradations/export_onnx.py : entrée
 [1,3,640,640] RGB 0–1 (letterbox centré, gris 114), sortie brute [1, 4+nc, 8400]
 (NMS ici) ou, avec --e2e, [1, 300, 6] déjà filtrée. Les deux sont gérées.
 
+Modèles de segmentation (degradations/export_semseg_onnx.py, « task »:
+« segmentation » dans le .json) : SegmentationDetector donne une probabilité par
+pixel et par classe ; chaque zone connexe devient une « boîte » (libellé, score
+= probabilité moyenne, surface), si bien que comptages, scores et exports
+fonctionnent de la même façon, et les masques s'affichent sur les images.
+
 Plusieurs modèles peuvent être posés dans `models/` (list_models) ; chacun a ses
 classes, lues dans le modèle. Les classes connues (KNOWN_CLASSES) ont un libellé,
 une couleur et un poids par défaut pour le score ; les autres en reçoivent un
@@ -92,6 +98,7 @@ class ModelInfo:
     path: Path
     title: str               # « titre » du .json voisin, sinon le nom du fichier
     codes: list[str]          # noms des classes, dans l'ordre du modèle
+    task: str = "detection"   # ou « segmentation »
 
     @property
     def classes(self) -> list[DamageClass]:
@@ -114,7 +121,7 @@ def model_info(path: str | Path) -> ModelInfo:
         m = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).get_modelmeta().custom_metadata_map
         names = ast.literal_eval(m["names"]) if "names" in m else dict(enumerate(RDD_CODES))
     codes = [str(names[k]) for k in sorted(names, key=int)]
-    return ModelInfo(path, meta.get("title") or path.stem, codes)
+    return ModelInfo(path, meta.get("title") or path.stem, codes, meta.get("task", "detection"))
 
 
 def list_models(directory: str | Path = MODELS_DIR) -> list[ModelInfo]:
@@ -192,6 +199,81 @@ class DamageDetector:
         return det, img.size
 
 
+class SegmentationDetector:
+    """Segmentation sémantique ONNX (export_semseg_onnx.py) : probabilités par classe et zones connexes."""
+
+    def __init__(self, onnx_path: str | Path, providers: list[str] | None = None, min_area: int = 4,
+                 link: int = 3):
+        """min_area : surface minimale d'une zone, en pixels de sortie (1/4 de l'entrée) ; link : dilatation
+        (pixels de sortie) qui réunit en une seule zone les morceaux proches (une fissure interrompue)."""
+        import onnxruntime as ort
+
+        self.path = Path(onnx_path)
+        meta = json.loads(self.path.with_suffix(".json").read_text())
+        self.sess = ort.InferenceSession(str(self.path), providers=providers or ["CPUExecutionProvider"])
+        self.codes = {int(k): str(v) for k, v in meta["names"].items()}
+        self.width = int(meta.get("input", {}).get("width", 1536))
+        self.multiple = int(meta.get("input", {}).get("multiple", 32))
+        self.threshold = float(meta.get("threshold", 0.5))
+        self.min_area, self.link = min_area, link
+
+    @property
+    def classes(self) -> list[DamageClass]:
+        return [class_of(self.codes[k]) for k in sorted(self.codes)]
+
+    def segment(self, image: bytes | Image.Image) -> tuple[np.ndarray, tuple[int, int]]:
+        """(probabilités [nc, h/4, w/4] float32 à la taille d'inférence, (largeur, hauteur) de l'image)."""
+        img = Image.open(io.BytesIO(image)) if isinstance(image, (bytes, bytearray)) else image
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        m = self.multiple
+        w = self.width
+        h = max(m, round(img.height * w / img.width / m) * m)
+        arr = np.asarray(img)
+        arr = (cv2.resize(arr, (w, h), interpolation=cv2.INTER_AREA if img.width > w else cv2.INTER_LINEAR)
+               if cv2 is not None else np.asarray(img.resize((w, h), Image.BILINEAR)))
+        x = arr.astype(np.float32).transpose(2, 0, 1)[None]
+        return self.sess.run(None, {"image": x})[0][0], img.size
+
+    def zones(self, probs: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+        """Zones connexes au seuil : [K, 7] x1 y1 x2 y2 score classe surface (pixels de l'image)."""
+        nc, h4, w4 = probs.shape
+        sx, sy = size[0] / w4, size[1] / h4
+        out = []
+        kernel = np.ones((2 * self.link + 1, 2 * self.link + 1), np.uint8) if self.link else None
+        for c in range(nc):
+            m = (probs[c] > self.threshold).astype(np.uint8)
+            if not m.any():
+                continue
+            grp = cv2.dilate(m, kernel) if kernel is not None else m
+            n, lab = cv2.connectedComponents(grp, connectivity=8)
+            lab = lab * m
+            for k in range(1, n):
+                ys, xs = np.nonzero(lab == k)
+                if len(xs) < self.min_area:
+                    continue
+                out.append([xs.min() * sx, ys.min() * sy, (xs.max() + 1) * sx, (ys.max() + 1) * sy,
+                            float(probs[c][ys, xs].mean()), c, len(xs) * sx * sy])
+        return np.array(out, np.float32).reshape(-1, 7)
+
+    def detect(self, image: bytes | Image.Image, conf: float = 0.25, iou: float = 0.7
+               ) -> tuple[np.ndarray, tuple[int, int]]:
+        """Même interface que DamageDetector.detect : [K, 7] (colonne 7 : surface en pixels), (largeur, hauteur)."""
+        probs, size = self.segment(image)
+        z = self.zones(probs, size)
+        return z[z[:, 4] >= conf], size
+
+    def bitmask(self, probs: np.ndarray) -> np.ndarray:
+        """Masque compact [h/4, w/4] uint16 : bit c à 1 si la classe c dépasse le seuil."""
+        bits = (probs > self.threshold).astype(np.uint16)
+        return (bits << np.arange(len(bits), dtype=np.uint16)[:, None, None]).sum(0).astype(np.uint16)
+
+
+def make_detector(path: str | Path | None = None) -> DamageDetector | SegmentationDetector:
+    """Détecteur adapté au modèle (détection ou segmentation, d'après son .json)."""
+    p = resolve_model(path) if not isinstance(path, Path) or not path.exists() else path
+    return SegmentationDetector(p) if model_info(p).task == "segmentation" else DamageDetector(p)
+
+
 def _nms(det: np.ndarray, iou: float) -> np.ndarray:
     """NMS par classe (comme Ultralytics)."""
     keep = []
@@ -212,40 +294,71 @@ def _nms(det: np.ndarray, iou: float) -> np.ndarray:
 
 def detect_dataset(
     dataset: Dataset,
-    detector: DamageDetector | None = None,
+    detector: DamageDetector | SegmentationDetector | None = None,
     conf: float = 0.1,
     progress: Callable[[int, int], None] | None = None,
+    masks: dict[str, np.ndarray] | None = None,
 ) -> pd.DataFrame:
-    """Détecte les dégradations sur toutes les images. Une ligne par boîte.
+    """Détecte les dégradations sur toutes les images. Une ligne par boîte (ou par zone segmentée).
 
     Le seuil `conf` est volontairement bas : on filtre ensuite à l'affichage
-    (MatchResult.with_damage) sans relancer le modèle.
+    (MatchResult.with_damage) sans relancer le modèle. Avec un modèle de
+    segmentation, une colonne `area_px` (surface de la zone) s'ajoute et, si
+    `masks` est un dict, il reçoit le masque compact de chaque image (SegmentationDetector.bitmask).
     """
     if not dataset.has_images:
         raise ValueError("Ces données ne contiennent pas les images (charger le ZIP WebRecord).")
     detector = detector or DamageDetector()
+    seg = isinstance(detector, SegmentationDetector)
     rows = []
     files = dataset.df["filename"].tolist()
     for i, fn in enumerate(files, 1):
         data = dataset.image_bytes(fn)
         if data:
-            det, (w, h) = detector.detect(data, conf=conf)
-            for x1, y1, x2, y2, s, c in det:
+            if seg:
+                probs, (w, h) = detector.segment(data)
+                det = detector.zones(probs, (w, h))
+                det = det[det[:, 4] >= conf]
+                if masks is not None:
+                    masks[fn] = detector.bitmask(probs)
+            else:
+                det, (w, h) = detector.detect(data, conf=conf)
+            for d in det:
+                x1, y1, x2, y2, s, c = d[:6]
                 code = detector.codes.get(int(c), str(int(c)))
                 label = class_of(code).label
                 rows.append((fn, code, label, round(float(s), 3),
-                             *(round(float(v), 1) for v in (x1, y1, x2, y2)), w, h))
+                             *(round(float(v), 1) for v in (x1, y1, x2, y2)), w, h, *([round(float(d[6]))] if seg else [])))
         if progress:
             progress(i, len(files))
-    return pd.DataFrame(rows, columns=DETECTION_COLUMNS)
+    return pd.DataFrame(rows, columns=DETECTION_COLUMNS + (["area_px"] if seg else []))
 
 
-def draw_boxes(image: bytes | Image.Image, boxes: pd.DataFrame, width: int | None = None) -> Image.Image:
-    """Dessine les boîtes (une couleur par classe, libellé et score) sur l'image."""
-    from PIL import ImageDraw, ImageFont
-
+def draw_masks(image: bytes | Image.Image, mask: np.ndarray, codes: list[str], alpha: float = 0.45) -> Image.Image:
+    """Colore sur l'image les pixels de chaque classe du masque compact (bit c = codes[c])."""
     img = Image.open(io.BytesIO(image)) if isinstance(image, (bytes, bytearray)) else image
     img = ImageOps.exif_transpose(img).convert("RGB")
+    arr = np.asarray(img).astype(np.float32)
+    big = cv2.resize(mask, img.size, interpolation=cv2.INTER_NEAREST)
+    for c, code in enumerate(codes):
+        m = (big >> c) & 1 == 1
+        if m.any():
+            arr[m] = (1 - alpha) * arr[m] + alpha * np.array(class_of(code).color, np.float32)
+    return Image.fromarray(arr.clip(0, 255).astype(np.uint8))
+
+
+def draw_boxes(image: bytes | Image.Image, boxes: pd.DataFrame, width: int | None = None,
+               mask: np.ndarray | None = None, codes: list[str] | None = None) -> Image.Image:
+    """Dessine les boîtes (une couleur par classe, libellé et score) sur l'image ; avec `mask` (segmentation),
+    colore d'abord les zones (draw_masks) et trace des boîtes fines."""
+    from PIL import ImageDraw, ImageFont
+
+    if mask is not None and codes:
+        img = draw_masks(image, mask, codes)
+        width = width or 1
+    else:
+        img = Image.open(io.BytesIO(image)) if isinstance(image, (bytes, bytearray)) else image
+        img = ImageOps.exif_transpose(img).convert("RGB")
     lw = width or max(2, round(max(img.size) / 400))
     d = ImageDraw.Draw(img)
     try:

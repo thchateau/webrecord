@@ -419,6 +419,24 @@ rsync -a train_semseg.py pretrained hpc2 hpc2:degradations/
 ssh hpc2 'cd ~/degradations && sbatch hpc2/train_semseg.slurm'   # → ~/runs/semseg/segformer_b5
 ```
 
+Résultat (`segformer_b5`, 30 époques, meilleur : époque 29, validation complète
+de 7 560 images, IoU) : faïençage 0,644, pontage 0,553, réparation 0,414,
+fissure longitudinale 0,299, fissure transversale 0,271, arrachement 0,229,
+glaçage 0,191, nid de poule 0,162, dégradation de rive 0,134 ; mIoU 0,322,
+fissures toutes orientations 0,363.
+
+#### Exporter pour le recalage (`export_semseg_onnx.py`)
+
+Le graphe ONNX inclut la normalisation et la sigmoïde (entrée RGB 0–255, largeur
+multiple de 32, sortie au quart de la résolution). La vérification compare
+PyTorch et ONNX pixel à pixel (100 % identiques sur les images testées) :
+
+```bash
+scp hpc2:runs/semseg/segformer_b5/best.pt runs/semseg/segformer_b5.pt
+.venv/bin/python export_semseg_onnx.py runs/semseg/segformer_b5.pt --check-images data/semseg/images/val \
+    --title "extend_model – segmentation SegFormer-B5 (9 classes)" --install extend_model_seg
+```
+
 Les poids SegFormer de NVIDIA sont sous licence NVIDIA Source Code License
 (usage non commercial).
 
