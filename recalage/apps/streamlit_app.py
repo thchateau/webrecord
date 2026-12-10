@@ -336,13 +336,15 @@ def segment_text(seg_id) -> str:
     return str(r["segment"])
 
 
-def show_image(fn: str) -> None:
-    """Image (avec boîtes si demandé), dégradations et position. Panneau et zoom."""
+def show_image(fn: str, overlay: bool | None = None) -> None:
+    """Image (avec boîtes si demandé), dégradations et position. Panneau et zoom.
+    `overlay` : afficher les résultats de l'IA sur l'image (par défaut : interrupteur de la barre latérale)."""
+    overlay = show_boxes if overlay is None else overlay
     row = t[t["filename"] == fn].iloc[0]
     img = ds.image_bytes(fn)
     boxes = res.detections[res.detections["filename"] == fn] if res.has_damage else None
     if img:
-        if boxes is not None and show_boxes and len(boxes):
+        if boxes is not None and overlay and len(boxes):
             mask = seg_masks.get(fn) if seg_masks else None
             st.image(draw_boxes(img, boxes, mask=mask, codes=seg_codes), caption=fn, width="stretch")
         else:
@@ -372,6 +374,10 @@ def _zoom_step(delta: int) -> None:
     st.session_state["zoom_idx"] += delta
 
 
+def _zoom_toggle_ai() -> None:
+    st.session_state["zoom_ai"] = not st.session_state.get("zoom_ai", True)
+
+
 @st.dialog("Image", width="large")
 def zoom_dialog(files: list[str]) -> None:
     """Grande image avec image précédente / suivante dans la liste affichée (flèches ← → du clavier)."""
@@ -380,13 +386,17 @@ def zoom_dialog(files: list[str]) -> None:
                 "max-width:100%;margin:auto;display:block;object-fit:contain}</style>", unsafe_allow_html=True)
     i = min(max(st.session_state.get("zoom_idx", 0), 0), len(files) - 1)
     st.session_state["zoom_idx"] = i
-    c1, c2, c3 = st.columns([1, 2, 1], vertical_alignment="center")
+    ai = st.session_state.get("zoom_ai", True)
+    c1, c2, c3, c4 = st.columns([1, 1, 1.2, 1], vertical_alignment="center")
     c1.button("◀ Précédente", on_click=_zoom_step, args=(-1,), disabled=i == 0,
               shortcut="Left", width="stretch")
     c2.markdown(f"<div style='text-align:center'>{i + 1} / {len(files)}</div>", unsafe_allow_html=True)
-    c3.button("Suivante ▶", on_click=_zoom_step, args=(1,), disabled=i == len(files) - 1,
+    c3.button("🙈 Masquer l'IA" if ai else "👁 Afficher l'IA", on_click=_zoom_toggle_ai, shortcut="A",
+              width="stretch", disabled=not res.has_damage,
+              help="Affiche ou masque les dégradations détectées sur l'image (touche A).")
+    c4.button("Suivante ▶", on_click=_zoom_step, args=(1,), disabled=i == len(files) - 1,
               shortcut="Right", width="stretch")
-    show_image(files[i])
+    show_image(files[i], overlay=ai)
 
 
 with right, st.container(key="image_panel"):
@@ -400,6 +410,7 @@ with right, st.container(key="image_panel"):
             files = t["filename"].tolist()
         if st.button("🔍 Agrandir (◀ ▶ pour parcourir la liste)", width="stretch"):
             st.session_state["zoom_idx"] = files.index(selected)
+            st.session_state["zoom_ai"] = show_boxes     # au départ, comme l'interrupteur de la barre latérale
             zoom_dialog(files)
         show_image(selected)
 
