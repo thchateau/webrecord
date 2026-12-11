@@ -90,6 +90,7 @@ le `.json` voisin écrit par `degradations/export_onnx.py` :
 | `extend_model` | road-surface-inspection, routes françaises | fissure 1, réparation 0,5, faïençage 2, arrachement 1,5, pontage 0,5, glaçage / ressuage 1, dégradation de rive 1,5, nid de poule 3 |
 
 | `extend_model_seg` | segmentation SegFormer-B5 (extend_model + RDD2022) | 9 classes : fissures longitudinale / transversale, réparation, faïençage, arrachement, pontage, glaçage / ressuage, dégradation de rive, nid de poule |
+| `extend_model_seg_nid` | même modèle, entraîné avec les nids de poule renforcés | mêmes 9 classes ; nids de poule deux fois mieux segmentés (IoU 0,335 contre 0,162) |
 
 **Modèle de segmentation** (`"task": "segmentation"` dans le `.json`, écrit par
 `degradations/export_semseg_onnx.py`) : il donne une probabilité par pixel et

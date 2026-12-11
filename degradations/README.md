@@ -425,6 +425,14 @@ fissure longitudinale 0,299, fissure transversale 0,271, arrachement 0,229,
 glaçage 0,191, nid de poule 0,162, dégradation de rive 0,134 ; mIoU 0,322,
 fissures toutes orientations 0,363.
 
+Avec les nids de poule renforcés (`segformer_b5_nid`, voir plus haut ; meilleur :
+époque 22, validation complète) : nid de poule **0,335** (×2), fissure
+transversale 0,287, faïençage 0,645, pontage 0,550, réparation 0,410, fissure
+longitudinale 0,293, arrachement 0,188, glaçage 0,186, dégradation de rive
+0,101 ; mIoU 0,333. Par objet : 81 % des 649 nids de poule RDD trouvés
+(1,7 fausse alarme par image), 41 % des 37 nids de poule extend_model
+(0,13 fausse alarme par image).
+
 #### Exporter pour le recalage (`export_semseg_onnx.py`)
 
 Le graphe ONNX inclut la normalisation et la sigmoïde (entrée RGB 0–255, largeur
@@ -435,6 +443,10 @@ PyTorch et ONNX pixel à pixel (100 % identiques sur les images testées) :
 scp hpc2:runs/semseg/segformer_b5/best.pt runs/semseg/segformer_b5.pt
 .venv/bin/python export_semseg_onnx.py runs/semseg/segformer_b5.pt --check-images data/semseg/images/val \
     --title "extend_model – segmentation SegFormer-B5 (9 classes)" --install extend_model_seg
+scp hpc2:runs/semseg/segformer_b5_nid/best.pt runs/semseg/segformer_b5_nid.pt
+scp hpc2:runs/semseg/segformer_b5_nid/val_best.json runs/semseg/nid/
+.venv/bin/python export_semseg_onnx.py runs/semseg/segformer_b5_nid.pt --val runs/semseg/nid/val_best.json \
+    --title "extend_model – segmentation SegFormer-B5, nids de poule renforcés (9 classes)" --install extend_model_seg_nid
 ```
 
 Les poids SegFormer de NVIDIA sont sous licence NVIDIA Source Code License

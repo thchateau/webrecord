@@ -64,6 +64,8 @@ def main() -> None:
     ap.add_argument("--opset", type=int, default=17)
     ap.add_argument("--check-images", type=Path, help="dossier d'images pour comparer PyTorch et ONNX")
     ap.add_argument("--n", type=int, default=5)
+    ap.add_argument("--val", type=Path, help="val_best.json de l'entraînement (scores de la validation complète), "
+                    "écrit dans le .json à la place des scores de la validation de l'époque")
     ap.add_argument("--title")
     ap.add_argument("--install", metavar="NOM", help="copier aussi dans recalage/models/NOM.onnx (+ .json)")
     a = ap.parse_args()
@@ -88,7 +90,8 @@ def main() -> None:
         "output": {"name": "probs", "stride": 4, "activation": "sigmoid (une sortie indépendante par classe)"},
         "threshold": a.threshold,
         "epoch": ck.get("epoch"),
-        "val": {k: round(v, 4) for k, v in (ck.get("val") or {}).items() if isinstance(v, float)},
+        "val": {k: round(v, 4) for k, v in (json.loads(a.val.read_text()) if a.val else ck.get("val") or {}).items()
+                if isinstance(v, float)},
     }
     out.with_suffix(".json").write_text(json.dumps(info, indent=2, ensure_ascii=False))
 
