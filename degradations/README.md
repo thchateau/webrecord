@@ -452,6 +452,72 @@ scp hpc2:runs/semseg/segformer_b5_nid/val_best.json runs/semseg/nid/
 Les poids SegFormer de NVIDIA sont sous licence NVIDIA Source Code License
 (usage non commercial).
 
+## Segmentation panoptique (EoMT)
+
+La segmentation panoptique sépare deux familles de classes :
+
+- **objets**, comptés un par un : `reparation`, `nid_de_poule` ;
+- **zones**, une région par classe et par image : fissures longitudinales et
+  transversales, faïençage, arrachement, pontage, glaçage / ressuage,
+  dégradation de rive.
+
+Modèle : **EoMT** (Encoder-only Mask Transformer, CVPR 2025), un ViT-L
+DINOv2 qui prédit directement 200 masques et leur classe, initialisé avec les
+poids panoptiques COCO 1280 px (`tue-mps/coco_panoptic_eomt_large_1280`,
+licence MIT). La variante DINOv3 demande `transformers` 5 et PyTorch ≥ 2.6,
+indisponibles sur hpc2 (CentOS 7).
+
+### Données (`prepare_panoptic.py`)
+
+Ajoute à `data/semseg` une carte d'instances par image
+(`inst/{split}/*.png`, 16 bits) :
+
+- extend_model : chaque objet CVAT « réparation » ou « nid de poule » avec
+  masque devient une instance (30 216 réparations, 776 nids de poule) ;
+- RDD2022 : une instance par nid de poule détouré par SAM 2 (2 019). Seules
+  les 1 536 images dont **tous** les nids de poule ont un masque sont gardées
+  (`train_rdd_pano.txt`) : ailleurs, un nid de poule sans masque serait
+  appris comme « pas d'objet ».
+
+```bash
+.venv/bin/python prepare_panoptic.py --src ".../road-surface-inspection-dataset"
+```
+
+### Entraînement (`train_eomt.py`)
+
+- perte d'EoMT / Mask2Former : appariement hongrois, entropie croisée des
+  classes (« pas d'objet » pondéré 0,1), BCE + Dice sur 12 544 points par
+  masque (75 % parmi les plus incertains), sur la sortie finale et les 4
+  sorties intermédiaires ;
+- **étiquettes partielles** : seuls les pixels connus comptent (inconnu 255,
+  fissure d'orientation inconnue, objet sans instance sont ignorés) ; sur les
+  images RDD, seule la classe nid de poule est annotée, les autres sont
+  masquées dans la classification (ni cible, ni « pas d'objet » imposé) ;
+- entrée carrée de 1280 px : image redimensionnée (grand côté 1280 × 0,8 à
+  1,25), découpe 1280 × 1280 complétée si besoin, miroir, contraste et
+  luminosité ; nids de poule suréchantillonnés ×4, une découpe sur deux
+  centrée sur l'un d'eux ;
+- AdamW, lr 1e-4, décroissance 0,8 par couche du ViT, weight decay 0,05,
+  échauffement de 1 000 itérations puis décroissance polynomiale ; bfloat16 ;
+  batch 8 ; 12 époques ;
+- l'attention masquée d'EoMT n'est pas utilisée : le modèle COCO a fini son
+  recuit, on l'affine sans ;
+- validation (images extend_model) : **PQ** par classe (qualité panoptique),
+  PQ objets et zones, rappel et précision des objets, IoU par classe de la
+  carte de classes (comparable à SegFormer). 1 500 images par époque (avec
+  toutes celles qui ont un nid de poule), les 7 560 à la fin.
+
+```bash
+.venv/bin/python train_eomt.py --out /tmp/eomt --tiny --limit 30 --epochs 1 --batch 2 --device cpu   # essai
+rsync -a train_eomt.py hpc2:degradations/ ; rsync -a hpc2/train_eomt.slurm hpc2:degradations/hpc2/
+rsync -a pretrained/eomt-large-1280-coco-panoptic hpc2:degradations/pretrained/
+rsync -a data/semseg/inst data/semseg/panoptic.json data/semseg/train_rdd_pano.txt hpc2:data/semseg/
+ssh hpc2 'cd ~/degradations && sbatch hpc2/train_eomt.slurm'   # → ~/runs/panoptic/eomt_l_1280
+```
+
+Sur le Mac, le modèle 1280 px ne tient en mémoire qu'avec `--grad-ckpt`
+(environ 0,1 image/s) : il sert seulement à vérifier le chargement.
+
 ## Entraîner sur le cluster HPC2 (Mésocentre UCA)
 
 Le modèle extend_model a été entraîné sur le Mac en YOLO26s à 640 px.
