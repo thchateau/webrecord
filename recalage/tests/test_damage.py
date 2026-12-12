@@ -252,3 +252,26 @@ def test_segmentation_zones_and_masks():
     img = Image.new("RGB", (400, 200), (90, 90, 90))
     out = np.asarray(draw_masks(img, bm, list(det.codes.values())))
     assert out.shape == (200, 400, 3) and (out[115, 315] != 90).any() and (out[5, 200] == 90).all()
+
+
+def test_panoptic_objects_and_zones():
+    from wrmatch.damage import PanopticDetector
+
+    det = PanopticDetector.__new__(PanopticDetector)              # sans modèle ONNX
+    det.codes = {0: "fissure_longitudinale", 1: "reparation"}
+    det.things, det.threshold, det.overlap, det.mask_threshold, det.min_area, det.link = {1}, 0.5, 0.8, 0.5, 4, 1
+    scores = np.array([[0.1, 0.9], [0.2, 0.8], [0.9, 0.05], [0.7, 0.1], [0.3, 0.3]], np.float32)
+    masks = np.zeros((5, 20, 40), np.float32)
+    masks[0, 2:6, 2:6] = 0.9          # deux réparations collées : deux objets
+    masks[1, 2:6, 6:10] = 0.9
+    masks[2, 10:18, 20] = 0.9          # fissure vue par deux requêtes : une seule zone…
+    masks[3, 10:18, 30] = 0.9          # … mais deux parties connexes éloignées
+    masks[4] = 0.9                     # requête sous le seuil : ignorée
+    pan = det.merge(scores, masks)
+    assert sorted(pan.cls.tolist()) == [0, 1, 1] and len(np.unique(pan.seg)) == 4
+    z = det.zones(pan, (400, 200))
+    rep = z[z[:, 5] == 1]
+    assert len(rep) == 2 and sorted(rep[:, 0].tolist()) == [20, 60] and (rep[:, 6] == 16 * 100).all()
+    assert len(z[z[:, 5] == 0]) == 2
+    bm = det.bitmask(pan)
+    assert bm.dtype == np.uint16 and bm[3, 3] == 2 and bm[12, 20] == 1 and bm[12, 30] == 1 and bm[0, 0] == 0

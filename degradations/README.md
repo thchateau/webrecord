@@ -518,6 +518,22 @@ ssh hpc2 'cd ~/degradations && sbatch hpc2/train_eomt.slurm'   # → ~/runs/pano
 Sur le Mac, le modèle 1280 px ne tient en mémoire qu'avec `--grad-ckpt`
 (environ 0,1 image/s) : il sert seulement à vérifier le chargement.
 
+Export pour le recalage (`export_eomt_onnx.py`) : le graphe contient la
+normalisation, la softmax des classes et la sigmoïde des masques ; l'entrée est
+fixe (1280 × 1280, image complétée par la couleur moyenne). Le regroupement des
+requêtes en objets et zones se fait dans l'application (`PanopticDetector`),
+avec les règles de la validation. ONNX et PyTorch donnent les mêmes segments
+(100 % des pixels sur les images testées), environ 8 s par image sur CPU.
+
+```bash
+rsync -a hpc2:runs/panoptic/eomt_l_1280/{best.pt,config.json,history.json,val_best.json} runs/panoptic/eomt/
+.venv/bin/python export_eomt_onnx.py runs/panoptic/eomt/best.pt --val runs/panoptic/eomt/val_best.json \
+    --check-images data/semseg/images/val \
+    --title "extend_model – panoptique EoMT-L (réparations et nids de poule comptés)" --install extend_model_pano
+```
+
+Résultats détaillés : `MODELES.md` (`extend_model_pano`).
+
 ## Entraîner sur le cluster HPC2 (Mésocentre UCA)
 
 Le modèle extend_model a été entraîné sur le Mac en YOLO26s à 640 px.

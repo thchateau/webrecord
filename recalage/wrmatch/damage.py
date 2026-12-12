@@ -10,6 +10,10 @@ pixel et par classe ; chaque zone connexe devient une « boîte » (libellé, sc
 = probabilité moyenne, surface), si bien que comptages, scores et exports
 fonctionnent de la même façon, et les masques s'affichent sur les images.
 
+Modèles panoptiques (degradations/export_eomt_onnx.py, « task »: « panoptic ») :
+PanopticDetector sépare les objets (réparation, nid de poule) un par un — une
+ligne par objet, même collés — et traite les autres classes en zones.
+
 Plusieurs modèles peuvent être posés dans `models/` (list_models) ; chacun a ses
 classes, lues dans le modèle. Les classes connues (KNOWN_CLASSES) ont un libellé,
 une couleur et un poids par défaut pour le score ; les autres en reçoivent un
@@ -98,7 +102,7 @@ class ModelInfo:
     path: Path
     title: str               # « titre » du .json voisin, sinon le nom du fichier
     codes: list[str]          # noms des classes, dans l'ordre du modèle
-    task: str = "detection"   # ou « segmentation »
+    task: str = "detection"   # ou « segmentation », « panoptic »
 
     @property
     def classes(self) -> list[DamageClass]:
@@ -268,10 +272,119 @@ class SegmentationDetector:
         return (bits << np.arange(len(bits), dtype=np.uint16)[:, None, None]).sum(0).astype(np.uint16)
 
 
+@dataclass
+class Panoptic:
+    """Résultat panoptique d'une image, à la résolution de sortie (1/4 de l'entrée utile) :
+    seg [h, w] int32 (0 = rien, k = segment k), cls et score du segment k en position k - 1."""
+    seg: np.ndarray
+    cls: np.ndarray
+    score: np.ndarray
+
+
+class PanopticDetector(SegmentationDetector):
+    """Segmentation panoptique ONNX (EoMT, degradations/export_eomt_onnx.py, « task »: « panoptic ») : chaque
+    objet (réparation, nid de poule…) est un segment séparé, donc une ligne ; les autres classes sont des zones,
+    découpées en parties connexes comme avec SegmentationDetector."""
+
+    def __init__(self, onnx_path: str | Path, providers: list[str] | None = None, min_area: int = 4,
+                 link: int = 3):
+        import onnxruntime as ort
+
+        self.path = Path(onnx_path)
+        meta = json.loads(self.path.with_suffix(".json").read_text())
+        self.sess = ort.InferenceSession(str(self.path), providers=providers or ["CPUExecutionProvider"])
+        self.codes = {int(k): str(v) for k, v in meta["names"].items()}
+        self.things = {int(c) for c in meta.get("things", [])}
+        inp = meta.get("input", {})
+        self.size = int(inp.get("size", 1280))
+        self.pad = np.array(inp.get("pad", [123.675, 116.28, 103.53]), np.float32)
+        self.stride = int(meta.get("output", {}).get("stride", 4))
+        self.threshold = float(meta.get("threshold", 0.5))
+        self.overlap = float(meta.get("overlap", 0.8))
+        self.mask_threshold = float(meta.get("mask_threshold", 0.5))
+        self.min_area, self.link = min_area, link
+
+    def segment(self, image: bytes | Image.Image) -> tuple[Panoptic, tuple[int, int]]:
+        img = Image.open(io.BytesIO(image)) if isinstance(image, (bytes, bytearray)) else image
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        s = self.size / max(img.size)
+        nw, nh = max(1, round(img.width * s)), max(1, round(img.height * s))
+        arr = np.asarray(img)
+        arr = (cv2.resize(arr, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+               if cv2 is not None else np.asarray(img.resize((nw, nh), Image.BILINEAR)))
+        x = np.empty((self.size, self.size, 3), np.float32)
+        x[:] = self.pad
+        x[:nh, :nw] = arr
+        scores, masks = self.sess.run(None, {"image": x.transpose(2, 0, 1)[None]})
+        h4, w4 = -(-nh // self.stride), -(-nw // self.stride)
+        return self.merge(scores[0], masks[0, :, :h4, :w4]), img.size
+
+    def merge(self, scores: np.ndarray, masks: np.ndarray) -> Panoptic:
+        """Requêtes → segments (comme la validation de train_eomt.py) : requêtes de score > seuil, chaque pixel à
+        la requête de plus grand score × probabilité ; une requête trop recouverte par d'autres est écartée ;
+        les requêtes d'une même zone sont fusionnées."""
+        score, label = scores.max(-1), scores.argmax(-1)
+        keep = np.nonzero(score > self.threshold)[0]
+        seg = np.zeros(masks.shape[-2:], np.int32)
+        cls, sc = [], []
+        if len(keep):
+            mp = masks[keep]
+            owner = (score[keep, None, None] * mp).argmax(0)
+            stuff_id = {}
+            for j in np.argsort(-score[keep], kind="stable"):
+                c = int(label[keep[j]])
+                full = mp[j] >= self.mask_threshold
+                m = (owner == j) & full
+                area, orig = int(m.sum()), int(full.sum())
+                if area < 1 or orig == 0 or area / orig < self.overlap:
+                    continue
+                if c not in self.things and c in stuff_id:
+                    seg[m] = stuff_id[c]
+                    continue
+                cls.append(c)
+                sc.append(float(score[keep[j]]))
+                seg[m] = len(cls)
+                if c not in self.things:
+                    stuff_id[c] = len(cls)
+        return Panoptic(seg, np.array(cls, np.int32), np.array(sc, np.float32))
+
+    def zones(self, pan: Panoptic, size: tuple[int, int]) -> np.ndarray:
+        """Objets (un par segment) et zones connexes : [K, 7] x1 y1 x2 y2 score classe surface (pixels image)."""
+        h4, w4 = pan.seg.shape
+        sx, sy = size[0] / w4, size[1] / h4
+        kernel = np.ones((2 * self.link + 1, 2 * self.link + 1), np.uint8) if self.link else None
+        out = []
+        for k, (c, s) in enumerate(zip(pan.cls.tolist(), pan.score.tolist()), 1):
+            m = (pan.seg == k).astype(np.uint8)
+            if c in self.things:
+                parts = [m]
+            else:
+                grp = cv2.dilate(m, kernel) if kernel is not None else m
+                n, lab = cv2.connectedComponents(grp, connectivity=8)
+                lab = lab * m
+                parts = [lab == i for i in range(1, n)]
+            for p in parts:
+                ys, xs = np.nonzero(p)
+                if len(xs) < self.min_area:
+                    continue
+                out.append([xs.min() * sx, ys.min() * sy, (xs.max() + 1) * sx, (ys.max() + 1) * sy, s, c,
+                            len(xs) * sx * sy])
+        return np.array(out, np.float32).reshape(-1, 7)
+
+    def bitmask(self, pan: Panoptic) -> np.ndarray:
+        """Masque compact [h/4, w/4] uint16 : bit c à 1 sur les pixels attribués à la classe c."""
+        lut = np.zeros(len(pan.cls) + 1, np.uint16)
+        lut[1:] = (1 << pan.cls.astype(np.uint16)).astype(np.uint16)
+        return lut[pan.seg]
+
+
 def make_detector(path: str | Path | None = None) -> DamageDetector | SegmentationDetector:
-    """Détecteur adapté au modèle (détection ou segmentation, d'après son .json)."""
+    """Détecteur adapté au modèle (détection, segmentation ou panoptique, d'après son .json)."""
     p = resolve_model(path) if not isinstance(path, Path) or not path.exists() else path
-    return SegmentationDetector(p) if model_info(p).task == "segmentation" else DamageDetector(p)
+    task = model_info(p).task
+    if task == "panoptic":
+        return PanopticDetector(p)
+    return SegmentationDetector(p) if task == "segmentation" else DamageDetector(p)
 
 
 def _nms(det: np.ndarray, iou: float) -> np.ndarray:

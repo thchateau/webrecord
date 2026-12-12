@@ -13,6 +13,7 @@ journaux et des fichiers de configuration des entraînements.
 | `extend_model_x9` | YOLO26x, 1024 px | détection | extend_model + RDD2022 | 9 | hpc2, H100 NVL |
 | `extend_model_seg` | SegFormer-B5 | segmentation sémantique | extend_model + RDD2022 | 9 | hpc2, H100 NVL |
 | `extend_model_seg_nid` | SegFormer-B5 | segmentation sémantique, nids de poule renforcés | extend_model + RDD2022 + pseudo-masques SAM 2 | 9 | hpc2, H100 NVL |
+| `extend_model_pano` | EoMT ViT-L (DINOv2), 1280 px | segmentation panoptique (objets séparés) | extend_model + RDD2022 + pseudo-masques SAM 2 | 9 | hpc2, H100 NVL |
 
 ## Contenu de chaque dossier
 
@@ -401,6 +402,77 @@ rapport à `extend_model_seg` :
   peu de fausses alarmes, mais moins d'un nid de poule sur deux trouvé, faute
   d'exemples (31 images de validation).
 
+## Modèle de segmentation panoptique (EoMT)
+
+### `extend_model_pano` : réparations et nids de poule comptés un par un
+
+- **Principe** : segmentation panoptique. Deux classes sont des **objets**
+  (`reparation`, `nid_de_poule`) : chaque instance est un segment séparé,
+  même collée à une autre. Les sept autres sont des **zones** (une région par
+  classe et par image).
+- **Modèle** : EoMT (Encoder-only Mask Transformer, Kerssies et al.,
+  CVPR 2025), ViT-L DINOv2, 200 requêtes, entrée carrée 1280 px, masques au
+  1/4. Initialisation : `tue-mps/coco_panoptic_eomt_large_1280` (COCO
+  panoptique, licence MIT) ; la couche de classes (134 → 9 + « pas
+  d'objet ») est réinitialisée. L'attention masquée d'EoMT n'est pas utilisée.
+- **Données** (`prepare_panoptic.py`) :
+  - extend_model : chaque objet CVAT « réparation » ou « nid de poule » qui a
+    un masque devient une instance (30 216 réparations, 776 nids de poule) ;
+  - RDD2022 : une instance par nid de poule détouré par SAM 2 (pseudo-masques
+    de `extend_model_seg_nid`), 2 019 instances. Seules les **1 536 images
+    dont tous les nids de poule ont un masque** sont gardées : ailleurs, un
+    nid de poule sans masque serait appris comme « pas d'objet » ;
+  - entraînement : 33 741 images (dont 1 536 RDD) ; validation : les 7 560
+    images extend_model de `extend_model_seg`.
+- **Perte** (EoMT / Mask2Former) : appariement hongrois requêtes ↔ segments,
+  entropie croisée des classes (poids 2, « pas d'objet » pondéré 0,1), BCE
+  (poids 5) et Dice (poids 5) sur 12 544 points par masque, dont 75 % parmi
+  les plus incertains ; sur la sortie finale et les 4 sorties
+  intermédiaires. Seuls les pixels connus comptent (inconnu, fissure
+  d'orientation inconnue, objet sans instance et complément sont ignorés). Sur
+  les images RDD, seule la classe nid de poule est annotée : les logits des
+  autres classes sont neutralisés (ni cible, ni « pas d'objet » imposé).
+- **Augmentations** : grand côté = 1280 × U(0,8 ; 1,25), découpe 1280 × 1280
+  complétée par la couleur moyenne, miroir horizontal, contraste et
+  luminosité ±20 %. Images avec nid de poule tirées 4 fois plus souvent, une
+  découpe sur deux centrée sur un nid de poule.
+- **Optimisation** : AdamW, lr 1e-4, décroissance 0,8 par couche du ViT,
+  weight decay 0,05, échauffement 1 000 itérations puis décroissance
+  polynomiale (0,9) ; bfloat16, gradient checkpointing, gradients écrêtés à
+  1 ; batch 8, 12 époques (4 217 itérations chacune).
+- **Validation par époque** : 1 523 images (dont toutes celles avec nid de
+  poule). Post-traitement : requêtes de score > 0,5, chaque pixel à la
+  requête de plus grand score × probabilité, segment écarté s'il garde moins
+  de 80 % de son masque, zones d'une même classe fusionnées. **PQ**
+  (qualité panoptique, Kirillov et al.) par classe ; meilleur modèle choisi
+  sur la PQ.
+- **Machine** : hpc2, nœud hpcgpu02, H100 NVL ; job 12021967, 24 h 49
+  (4,7 images/s, 69 Go). Un premier essai sans gradient checkpointing
+  (job 12021586) a manqué de mémoire.
+- **Déroulement** : PQ 0,195 après l'époque 1, 0,293 à l'époque 10
+  (meilleure, modèle livré), 0,284 à l'époque 12.
+- **Résultat** (validation complète, 7 560 images) :
+
+  | Classe | PQ | IoU | IoU `extend_model_seg_nid` |
+  |---|---|---|---|
+  | reparation (objet) | 0,422 | 0,423 | 0,410 |
+  | nid_de_poule (objet) | 0,174 | 0,113 | 0,335 |
+  | faiencage | 0,474 | 0,649 | 0,645 |
+  | pontage | 0,408 | 0,557 | 0,550 |
+  | fissure_longitudinale | 0,220 | 0,328 | 0,293 |
+  | fissure_transversale | 0,221 | 0,305 | 0,287 |
+  | arrachement | 0,217 | 0,230 | 0,188 |
+  | glacage_ressuage | 0,189 | 0,192 | 0,186 |
+  | degradation_rive | 0,123 | 0,124 | 0,101 |
+  | **moyenne** | **0,272** (objets 0,298, zones 0,265) | **0,325** | 0,333 |
+
+  Objets (un segment prédit est juste s'il recouvre la vérité avec une IoU
+  > 0,5) : réparations, rappel 59 %, précision 47 % ; nids de poule, rappel
+  43 % (16 sur 37), précision 18 %.
+- **Bilan** : zones et fissures au niveau de SegFormer (fissures un peu
+  meilleures) ; c'est le seul modèle qui sépare et compte les réparations.
+  Les nids de poule restent mieux délimités par `extend_model_seg_nid`.
+
 ---
 
 ## Licences
@@ -412,3 +484,4 @@ rapport à `extend_model_seg` :
 - **SegFormer** (poids NVIDIA) : NVIDIA Source Code License, usage non
   commercial.
 - **SAM 2** (Meta) : Apache 2.0.
+- **EoMT** (poids TU Eindhoven, `tue-mps`) : MIT. DINOv2 (Meta) : Apache 2.0.

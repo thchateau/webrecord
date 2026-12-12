@@ -91,6 +91,7 @@ le `.json` voisin écrit par `degradations/export_onnx.py` :
 
 | `extend_model_seg` | segmentation SegFormer-B5 (extend_model + RDD2022) | 9 classes : fissures longitudinale / transversale, réparation, faïençage, arrachement, pontage, glaçage / ressuage, dégradation de rive, nid de poule |
 | `extend_model_seg_nid` | même modèle, entraîné avec les nids de poule renforcés | mêmes 9 classes ; nids de poule deux fois mieux segmentés (IoU 0,335 contre 0,162) |
+| `extend_model_pano` | segmentation panoptique EoMT-L (extend_model + RDD2022) | mêmes 9 classes ; réparations et nids de poule séparés un par un |
 
 **Modèle de segmentation** (`"task": "segmentation"` dans le `.json`, écrit par
 `degradations/export_semseg_onnx.py`) : il donne une probabilité par pixel et
@@ -102,6 +103,14 @@ dégradations). Comptages, score d'état, curseur de confiance et exports
 fonctionnent donc comme avec YOLO ; l'image et le ZIP des images annotées
 montrent en plus les zones colorées. Compter environ 2 s par image sur CPU
 (1536 px de large), contre 0,1 s pour YOLO.
+
+**Modèle panoptique** (`"task": "panoptic"`, écrit par
+`degradations/export_eomt_onnx.py`) : les classes « objet » du `.json`
+(`things` : réparation, nid de poule) sont séparées une à une, même collées :
+chaque objet est une ligne, avec sa surface et le score de sa classe. Les
+autres classes sont des zones, traitées comme ci-dessus. Le modèle (ViT-L,
+1,3 Go, image réduite à 1280 px de grand côté) demande environ 8 s par image
+sur CPU.
 
 Les colonnes du tableau, la légende et les poids du score suivent les classes
 du modèle choisi. Une classe inconnue reçoit le poids 1 et une couleur

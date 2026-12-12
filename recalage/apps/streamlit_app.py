@@ -67,7 +67,9 @@ with st.sidebar:
         model = by_path[st.selectbox("Modèle", list(by_path), format_func=lambda p: by_path[p].title,
                                      disabled=not damage_on, key="model",
                                      help="Modèles ONNX du dossier recalage/models (voir degradations/README.md).")]
-        st.caption(("Segmentation (zones colorées), environ 2 s par image. " if model.task == "segmentation" else "")
+        st.caption(({"segmentation": "Segmentation (zones colorées), environ 2 s par image. ",
+                     "panoptic": "Panoptique : objets comptés un par un, zones colorées ; plusieurs secondes par image. "}
+                    .get(model.task, ""))
                    + "Classes : " + ", ".join(c.label for c in model.classes))
     else:
         damage_on = False
@@ -176,13 +178,13 @@ if damage_on and ds.has_images:
     dkey = (src_id, str(model.path), model.path.stat().st_mtime)
     if dkey not in cache:
         bar = st.progress(0.0, f"Détection des dégradations ({model.title})…")
-        masks = {} if model.task == "segmentation" else None
+        masks = {} if model.task in ("segmentation", "panoptic") else None
         cache[dkey] = detect_dataset(ds, det, conf=0.1, masks=masks,
                                      progress=lambda i, n: bar.progress(i / n, f"Dégradations : image {i}/{n}"))
         if masks is not None:
             mcache[dkey] = masks
         bar.empty()
-    if model.task == "segmentation":
+    if model.task in ("segmentation", "panoptic"):
         seg_masks, seg_codes = mcache.get(dkey), [det.codes[k] for k in sorted(det.codes)]
     res = res.with_damage(cache[dkey], conf=conf, classes=det.classes)
 elif damage_on:
