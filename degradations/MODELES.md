@@ -1,6 +1,6 @@
 # Modèles de dégradations de chaussée : fichiers et entraînement
 
-Ce document décrit les six modèles utilisables dans l'application de recalage
+Ce document décrit les sept modèles utilisables dans l'application de recalage
 WebRecord : leurs données, leur préparation, leurs réglages d'entraînement,
 la machine utilisée et leurs résultats. Tous les chiffres viennent des
 journaux et des fichiers de configuration des entraînements.
@@ -20,10 +20,10 @@ journaux et des fichiers de configuration des entraînements.
 | Fichier | Rôle |
 |---|---|
 | `<nom>.onnx` | modèle pour l'inférence (ONNX Runtime), à poser dans `recalage/models/` |
-| `<nom>.json` | titre, classes, format d'entrée et de sortie ; pour la segmentation, seuil et scores de validation |
-| `*.pt` | poids PyTorch (Ultralytics ou checkpoint de `train_semseg.py`), pour réexporter ou reprendre l'entraînement |
+| `<nom>.json` | titre, classes, format d'entrée et de sortie ; pour la segmentation et le panoptique, seuils et scores de validation (et classes « objet » pour le panoptique) |
+| `*.pt` | poids PyTorch (Ultralytics, checkpoint de `train_semseg.py` ou de `train_eomt.py`), pour réexporter ou affiner |
 | `args.yaml`, `results.csv` | YOLO : tous les réglages Ultralytics, et les métriques à chaque époque |
-| `config.json`, `history.json`, `val_best.json` | SegFormer : arguments de l'entraînement, métriques à chaque époque, validation complète du meilleur modèle |
+| `config.json`, `history.json`, `val_best.json` | SegFormer et EoMT : arguments de l'entraînement, métriques à chaque époque, validation complète du meilleur modèle |
 
 Pour utiliser un modèle dans le recalage, copier `<nom>.onnx` et `<nom>.json`
 dans `recalage/models/` : il apparaît dans la liste « Modèle » de
@@ -31,8 +31,9 @@ l'application (`python -m wrmatch --list-models` en ligne de commande).
 
 Le code des entraînements est dans le dépôt, dossier `degradations/` :
 `train.py`, `hyp.yaml`, `merged_training.py` (YOLO), `prepare_semseg.py`,
-`sam_pseudo_masks.py`, `train_semseg.py` (SegFormer), `export_onnx.py`,
-`export_semseg_onnx.py`, et les scripts Slurm de `degradations/hpc2/`.
+`sam_pseudo_masks.py`, `train_semseg.py` (SegFormer), `prepare_panoptic.py`,
+`train_eomt.py` (EoMT), `export_onnx.py`, `export_semseg_onnx.py`,
+`export_eomt_onnx.py`, et les scripts Slurm de `degradations/hpc2/`.
 
 ---
 
@@ -469,6 +470,16 @@ rapport à `extend_model_seg` :
   Objets (un segment prédit est juste s'il recouvre la vérité avec une IoU
   > 0,5) : réparations, rappel 59 %, précision 47 % ; nids de poule, rappel
   43 % (16 sur 37), précision 18 %.
+- **Export** (`export_eomt_onnx.py`) : ONNX de 1,3 Go, entrée fixe
+  1280 × 1280 (image réduite, complétée par la couleur moyenne), sorties
+  « scores » [200, 9] et « masks » [200, 320, 320] ; le regroupement en objets
+  et zones est fait par l'application (`PanopticDetector`). Mêmes segments
+  qu'avec PyTorch (100 % des pixels sur 3 images de validation). Environ
+  8 s par image avec ONNX Runtime sur le processeur du Mac M4 Pro.
+- **Essai sur 50 images Panoramax** (Combronde, Puy-de-Dôme) : 51
+  réparations sur 22 images, bien séparées ; mais 11 « nids de poule » sur
+  10 images, dont ceux examinés sont de fausses alarmes, avec des scores de
+  0,9 à 0,99 que le seuil de confiance n'écarte pas.
 - **Bilan** : zones et fissures au niveau de SegFormer (fissures un peu
   meilleures) ; c'est le seul modèle qui sépare et compte les réparations.
   Les nids de poule restent mieux délimités par `extend_model_seg_nid`.
